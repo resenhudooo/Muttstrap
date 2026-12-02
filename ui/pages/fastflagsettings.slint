@@ -1,0 +1,318 @@
+// FastFlag Settings page — offsets measured from "fastflag settings.png" (1920x1080).
+// Sections are one bordered card each; rows are separated by a 1px #28282C hairline.
+import { Theme } from "../theme.slint";
+import { LiveBadge } from "../controls.slint";
+import { AutoSave } from "../autosave.slint";
+import { HelpTip } from "../controls.slint";
+import { Tr } from "../i18n.slint";
+import { Prefs } from "../prefs.slint";
+import { PageHeader } from "../controls.slint";
+import { Toggle, ComboFace } from "../settings_controls.slint";
+
+// Wider combo than the shared ComboFace: 240x36, 2px #3A3A3A border.
+component FfsCombo inherits ComboFace {
+    width: 240px;
+    height: 36px;
+    border-width: 2px;
+    chevron-inset: 24px;
+    chevron-size: 11px;
+    chevron-dy: -1px;
+}
+
+component FfsField inherits Rectangle {
+    in-out property <string> text;
+    height: 36px;
+    border-radius: 4px;
+    background: #252525;
+    border-width: 1px;
+    border-color: ti.has-focus ? #5a5a5a : #353535;
+    ti := TextInput {
+        x: 12px;
+        width: root.width - 24px;
+        height: root.height;
+        text <=> root.text;
+        edited => { AutoSave.poke(); }
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+    }
+}
+
+// One row inside a section card: body is 60 (combo rows) or 56 (toggle rows) + 1px divider.
+component FfsRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    // plain-words explanation shown by the "?" next to the title ("" = no bubble)
+    in property <string> help: "";
+    in property <bool> live-only: false;
+    in property <length> body: 56px;
+    in property <bool> divider: true;
+    height: root.body + 1px;
+    title-t := Text {
+        x: 16px;
+        y: (root.body - 60px) / 2 + 14px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.help != "": HelpTip {
+        x: title-t.x + title-t.preferred-width + 7px;
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+        text: root.help;
+    }
+    if root.live-only: LiveBadge {
+        x: title-t.x + title-t.preferred-width + (root.help != "" ? 30px : 8px);
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+    }
+    Text {
+        x: 16px;
+        y: (root.body - 60px) / 2 + 32px;
+        text: root.description;
+        // stop before the controls so narrow windows don't run text under them
+        width: root.width - 17px - ctl.preferred-width - 24px;
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 10px;
+    }
+    ctl := HorizontalLayout {
+        x: 0px;
+        width: root.width - 16px;
+        height: self.preferred-height;
+        y: Math.round((root.body - self.height) / 2px) * 1px;
+        alignment: end;
+        spacing: 12px;
+        @children
+    }
+    if root.divider: Rectangle {
+        y: root.body;
+        height: 1px;
+        background: #28282c;
+    }
+}
+
+component FfsCard inherits Rectangle {
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    background: Theme.card;
+    VerticalLayout {
+        padding: 1px;
+        spacing: 0px;
+        alignment: start;
+        @children
+    }
+}
+
+// Section heading block: `h` tall, title ink lands 24px above the next card.
+component FfsSection inherits Rectangle {
+    in property <string> text;
+    in property <length> h: 45px;
+    height: root.h;
+    Text {
+        x: 0px;
+        y: root.h - 29px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+    }
+}
+
+export component FastFlagSettingsPage inherits VerticalLayout {
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-ffs-title;
+        subtitle: Tr.hdr-ffs-sub;
+    }
+
+    FfsSection { text: Tr.ffs-performance-cpu; h: 60px; }
+    FfsCard {
+        FfsRow {
+            title: Tr.ffs-force-logical-processors;
+            live-only: true;
+            help: "Tells Roblox how many CPU cores it may use. Leave the default unless you know your CPU; a wrong number can make Roblox slower.";
+            description: Tr.ffs-force-roblox-to-utilize-all;
+            body: 60px;
+            FfsCombo { value <=> Prefs.ffs-cpu; options: ["Automatic", "1 Core", "2 Cores", "3 Cores", "4 Cores", "6 Cores", "8 Cores", "10 Cores", "12 Cores", "16 Cores", "32 Cores", "64 Cores"]; }
+        }
+        FfsRow {
+            title: Tr.ffs-force-async-tasks-threads;
+            live-only: true;
+            help: "How many helper threads Roblox uses for loading in the background. Default is fine for almost everyone.";
+            description: Tr.ffs-minimum-thread-count-for-background;
+            body: 60px;
+            FfsCombo { value <=> Prefs.ffs-async; options: ["Automatic", "1 Thread", "2 Threads", "3 Threads", "4 Threads", "6 Threads", "8 Threads", "12 Threads", "16 Threads"]; }
+        }
+        FfsRow {
+            title: Tr.ffs-enable-hyper-threading;
+            live-only: true;
+            help: "Lets Roblox use your CPU's extra virtual cores. Can help on Intel/AMD CPUs that have them; turn it back off if games stutter.";
+            description: Tr.ffs-may-improve-performance-on-cpus;
+            Toggle { checked <=> Prefs.ffs-hyper-threading; }
+        }
+        FfsRow {
+            title: Tr.ffs-task-scheduler-avoid-sleep;
+            live-only: true;
+            help: "Keeps the CPU from napping between frames. Can give a few more FPS, but uses more power and drains laptop batteries faster.";
+            description: Tr.ffs-prevents-cpu-sleep-states-may;
+            Toggle { checked <=> Prefs.ffs-avoid-sleep; }
+        }
+        FfsRow {
+            title: Tr.ffs-optimize-cframe-updates;
+            live-only: true;
+            help: "Makes moving parts cheaper to update. Safe small FPS gain in busy games.";
+            description: Tr.ffs-optimizes-coordinate-matrix-updates-for;
+            Toggle { checked <=> Prefs.ffs-optimize-cframe; }
+        }
+        FfsRow {
+            title: Tr.ffs-memory-probing;
+            live-only: true;
+            help: "Advanced Roblox memory setting. Leave it as it is unless a guide told you to change it.";
+            description: Tr.ffs-enables-roblox-performance-memory-probing;
+            Toggle { checked <=> Prefs.ffs-memory-probing; }
+        }
+    }
+
+    FfsSection { text: Tr.ffs-framerate-resolution; }
+    FfsCard {
+        FfsRow {
+            title: Tr.ffs-roblox-screen-size;
+            help: "Resizes the Roblox window to this size (centred) when you start Roblox from Muttstrap. Only the window changes, not the picture quality inside it.";
+            description: Tr.ffs-resize-the-roblox-window-only;
+            body: 60px;
+            FfsCombo { value <=> Prefs.ffs-screen-size; options: ["Default", "3840x2160 (4K)", "2560x1440 (2K)", "1920x1080", "1536x864", "1440x810", "1280x720", "1152x648", "1096x616", "960x540", "852x480", "768x432", "696x392"]; }
+        }
+        FfsRow {
+            title: Tr.ffs-dynamic-resolution-limits;
+            live-only: true;
+            help: "Renders the 3D world at a lower resolution for more FPS. Menus stay sharp, the game itself gets blurrier.";
+            description: Tr.ffs-caps-internal-3d-render-resolution;
+            body: 60px;
+            FfsCombo { value <=> Prefs.ffs-dynres; options: ["Default", "240p", "360p", "480p", "720p", "1080p", "2K", "4K"]; }
+        }
+        FfsRow {
+            title: Tr.ffs-faster-speed-60hz-physics;
+            live-only: true;
+            help: "Runs your character's physics fewer times per second. Movement can feel slidier; some games feel different. Turn off if anything looks wrong.";
+            description: Tr.ffs-runs-character-physics-simulation-at;
+            Toggle { checked <=> Prefs.ffs-faster-physics; }
+        }
+        FfsRow {
+            title: Tr.ffs-force-gray-sky;
+            help: "Replaces the sky with flat gray. Cleaner look and a tiny FPS gain.";
+            description: Tr.ffs-forces-a-flat-gray-sky;
+            Toggle { checked <=> Prefs.ffs-gray-sky; }
+        }
+        FfsRow {
+            title: Tr.ffs-no-texture;
+            help: "Removes surface patterns from walls and parts so everything is plain colour. Big FPS boost, much plainer look.";
+            description: Tr.ffs-removes-the-pattern-texture-from;
+            body: 60px;
+            FfsCombo { value <=> Prefs.no-texture; options: ["Default", "FFlags Only", "NVIDIA", "AMD"]; }
+        }
+        FfsRow {
+            title: Tr.ffs-fix-display-scaling-dpi;
+            help: "For high-resolution screens with Windows scaling: makes Roblox render sharper instead of blurry.";
+            description: Tr.ffs-disables-dpi-scaling-fixes-for;
+            Toggle { checked <=> Prefs.ffs-fix-dpi; }
+        }
+        FfsRow {
+            title: Tr.ffs-minimal-rendering;
+            live-only: true;
+            help: "Draws the bare minimum for maximum FPS. Games look very plain. Good for weak PCs or AFK farming.";
+            description: Tr.ffs-uses-deterministic-minimal-rendering-for;
+            Toggle { checked <=> Prefs.ffs-minimal-rendering; }
+        }
+        FfsRow {
+            title: Tr.ffs-low-poly-meshes;
+            help: "Uses simpler 3D shapes sooner as things get further away. More FPS, blockier distant objects.";
+            description: Tr.ffs-forces-aggressive-csg-mesh-lod;
+            Toggle { checked <=> Prefs.ffs-low-poly; }
+        }
+    }
+
+    FfsSection { text: Tr.ffs-network-replication; }
+    FfsCard {
+        FfsRow {
+            title: Tr.ffs-optimize-bandwidth-less-lag;
+            live-only: true;
+            description: Tr.ffs-adjusts-sender-rates-to-potentially;
+            Toggle { checked <=> Prefs.ffs-less-lag; }
+        }
+        FfsRow {
+            title: Tr.ffs-no-payload-size-limit;
+            live-only: true;
+            description: Tr.ffs-removes-limits-on-network-payloads;
+            Toggle { checked <=> Prefs.ffs-no-payload; }
+        }
+        FfsRow {
+            title: Tr.ffs-enable-large-replicator;
+            live-only: true;
+            description: Tr.ffs-enhances-replication-chunk-sizes;
+            Toggle { checked <=> Prefs.ffs-large-replicator; }
+        }
+        FfsRow {
+            title: Tr.ffs-faster-packet-processing;
+            live-only: true;
+            description: Tr.ffs-forces-instant-packet-processing-can;
+            Toggle { checked <=> Prefs.ffs-better-packet; }
+        }
+    }
+
+    FfsSection { text: Tr.ffs-privacy-telemetry-misc; }
+    FfsCard {
+        FfsRow {
+            title: Tr.ffs-disable-roblox-telemetry;
+            live-only: true;
+            help: "Stops Roblox from sending usage statistics. Does not affect gameplay.";
+            description: Tr.ffs-blocks-roblox-analytics-tracking-systems;
+            Toggle { checked <=> Prefs.ffs-disable-telemetry; }
+        }
+        FfsRow {
+            title: Tr.ffs-disable-in-game-ads;
+            live-only: true;
+            help: "Hides Roblox's in-game ad service in games that use it.";
+            description: Tr.ffs-disables-the-adservice-api;
+            Toggle { checked <=> Prefs.ffs-disable-ads; }
+        }
+        FfsRow {
+            title: Tr.ffs-block-tencent-auth;
+            live-only: true;
+            description: Tr.ffs-restricts-tencent-verification-policies;
+            Toggle { checked <=> Prefs.ffs-block-tencent; }
+        }
+        FfsRow {
+            title: Tr.ffs-disable-gui-blur;
+            live-only: true;
+            help: "Removes the blur behind the Roblox menu (Esc). Snappier menu, small FPS gain.";
+            description: Tr.ffs-disables-the-coregui-menu-background;
+            Toggle { checked <=> Prefs.ffs-no-gui-blur; }
+        }
+        FfsRow {
+            title: Tr.ffs-unlimited-camera-zoom;
+            live-only: true;
+            help: "Lets you zoom the camera out further than the usual limit, in games that don't set their own.";
+            description: Tr.ffs-bypasses-the-maximum-camera-distance;
+            Toggle { checked <=> Prefs.ffs-unlimited-zoom; }
+        }
+        FfsRow {
+            title: Tr.ffs-custom-disconnect-message;
+            live-only: true;
+            help: "Your own text on the 'you were disconnected' screen. Just for fun.";
+            description: Tr.ffs-set-a-custom-message-when;
+            divider: false;
+            Toggle { checked <=> Prefs.ffs-custom-disconnect; }
+        }
+        // message box on its own line, full width: next to the title it covered it on narrow windows
+        Rectangle {
+            height: 49px;
+            FfsField { x: 16px; y: 0px; width: parent.width - 32px; text <=> Prefs.ffs-disconnect-text; }
+            Rectangle { y: parent.height - 1px; height: 1px; background: #28282c; }
+        }
+    }
+}

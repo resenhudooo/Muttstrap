@@ -1,0 +1,111 @@
+// UI state saved on Save. Prefs -> settings.json; GbsPrefs and IntegrationPrefs -> their own files.
+export global Prefs {
+    // FastFlag page
+    in-out property <bool> allow-manage-fast-flags: true;
+    in-out property <string> fps-limit: "3000";
+    in-out property <bool> mesh-detail: false;
+    in-out property <string> msaa: "Automatic";
+    in-out property <bool> preserve-quality: false;
+    in-out property <bool> disable-shadows: false;
+    in-out property <bool> disable-postfx: false;
+    in-out property <bool> disable-terrain: false;
+    in-out property <string> lighting: "Chosen by game";
+    in-out property <bool> display-fps: false;
+    // FastFlag Settings page (settings.json -> fastFlagSettings, keys = Masterstrap control names)
+    in-out property <string> ffs-cpu: "Automatic";
+    in-out property <string> ffs-async: "Automatic";
+    in-out property <string> ffs-screen-size: "Default";
+    in-out property <string> ffs-dynres: "Default";
+    in-out property <string> no-texture: "Default";
+    in-out property <bool> ffs-hyper-threading: false;
+    in-out property <bool> ffs-avoid-sleep: false;
+    in-out property <bool> ffs-optimize-cframe: false;
+    in-out property <bool> ffs-memory-probing: false;
+    in-out property <bool> ffs-faster-physics: false;
+    in-out property <bool> ffs-gray-sky: false;
+    in-out property <bool> ffs-fix-dpi: false;
+    in-out property <bool> ffs-minimal-rendering: false;
+    in-out property <bool> ffs-low-poly: false;
+    in-out property <bool> ffs-less-lag: false;
+    in-out property <bool> ffs-no-payload: false;
+    in-out property <bool> ffs-large-replicator: false;
+    in-out property <bool> ffs-better-packet: false;
+    in-out property <bool> ffs-disable-telemetry: false;
+    in-out property <bool> ffs-disable-ads: false;
+    in-out property <bool> ffs-block-tencent: false;
+    in-out property <bool> ffs-no-gui-blur: false;
+    in-out property <bool> ffs-unlimited-zoom: false;
+    in-out property <bool> ffs-custom-disconnect: false;
+    in-out property <string> ffs-disconnect-text: "";
+    // Settings page
+    in-out property <bool> protocol-interception: true;
+    in-out property <bool> force-live-channel: true;
+    in-out property <bool> live-injection: true;
+    in-out property <bool> bg-fps-limiter: false;
+    in-out property <bool> multi-instance: false;
+    in-out property <bool> confirm-launches: false;
+    in-out property <bool> background-updates: false;
+    in-out property <bool> tray-icon-enabled: true;
+    in-out property <bool> minimize-to-tray: false;
+    // label of prefs::AFTER_LAUNCH
+    in-out property <string> after-launch: "Hide, then come back";
+    in-out property <string> proxy-mode: "System";
+    in-out property <string> proxy-url: "";
+    in-out property <bool> studio-protocol-interception: false;
+    // FFM Companion Bridge
+    in-out property <bool> ffm-companion-enabled: true;
+    in-out property <string> ffm-merge-mode: "FFM Wins";
+    in-out property <bool> ffm-force-live: false;
+    in-out property <bool> ffm-sync-presets: true;
+    // Layer 2 Live Watchdog & Reapply Hotkey
+    in-out property <bool> live-watchdog: true;
+    in-out property <string> live-watchdog-interval: "5";
+    in-out property <string> live-reapply-hotkey: "";
+    // Appearance page
+    in-out property <string> locale: "en";
+    in-out property <string> display-language: "English";
+    in-out property <string> theme-preset: "Default";
+    in-out property <string> window-backdrop: "Default";
+    in-out property <string> splash-style: "Fluent Dark";
+    in-out property <string> splash-title: "Muttstrap";
+    in-out property <string> splash-icon: "Muttstrap";
+    in-out property <string> splash-icon-path: "";
+    in-out property <string> splash-surface: "#1e1f26";
+    in-out property <string> splash-text: "#f2f2f5";
+    in-out property <string> splash-accent: "#ff2d95";
+    in-out property <bool> splash-square: false;
+    in-out property <bool> desktop-shortcut: false;
+    in-out property <bool> startmenu-shortcut: false;
+    in-out property <bool> launch-roblox-shortcut: false;
+    in-out property <bool> launch-on-startup: false;
+}
+
+// Global page, backed by Roblox's own GlobalBasicSettings_13.xml (src/global_settings.rs).
+// Fallback defaults shown when that file does not exist yet.
+export global GbsPrefs {
+    in-out property <bool> read-only: false;
+    in-out property <int> graphics-quality: 10;
+    in-out property <bool> max-quality: true;
+    in-out property <int> graphics-quality-level: 21;
+    in-out property <float> transparency: 1.0;
+    in-out property <bool> reduced-motion: false;
+    in-out property <string> font-size: "Default";
+    in-out property <string> mouse-sensitivity: "0.200000003";
+}
+
+// Integrations page, backed by %APPDATA%\Muttstrap\integrations.json (src/integrations.rs).
+export global IntegrationPrefs {
+    in-out property <bool> activity-tracking: true;
+    in-out property <bool> server-details: false;
+    in-out property <bool> disable-app-patch: false;
+    in-out property <bool> auto-rejoin: false;
+    in-out property <bool> rejoin-same-server: true;
+    in-out property <bool> discord-presence: true;
+    in-out property <bool> activity-joining: false;
+    in-out property <bool> show-account: false;
+    in-out property <bool> studio-presence: false;
+    in-out property <bool> studio-script-details: true;
+    // child rows only apply while their parent toggle is on
+    out property <bool> rejoin-same-server-enabled: auto-rejoin;
+    out property <bool> studio-script-details-enabled: studio-presence;
+}

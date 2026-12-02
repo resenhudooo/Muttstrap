@@ -1,0 +1,17 @@
+name: Feature Request
+description: Suggest an improvement or new feature for Muttstrap
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What problem would this solve, or what would you like added?
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Design / Behavior Notes
+      description: How should this work cleanly with existing settings, FastFlags, or Roblox launching?

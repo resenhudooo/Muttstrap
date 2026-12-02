@@ -1,0 +1,346 @@
+// Single-EXE First-Run Installer Wizard and Uninstall Confirmation Dialog (Windows 11).
+import { Theme } from "theme.slint";
+import { LightButton, DarkButton } from "controls.slint";
+
+component WizardCheck inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> hint: "";
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    spacing: 10px;
+    alignment: start;
+    opacity: root.enabled ? 1.0 : 0.55;
+
+    Rectangle {
+        y: 2px;
+        width: 16px;
+        height: 16px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.checked ? Theme.play : #6b7280;
+        background: root.checked ? Theme.play : Theme.search-bg;
+        Path {
+            x: 3px;
+            y: 3px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1.2 5.2 L 3.9 7.9 L 8.8 2.2";
+            stroke: #ffffff;
+            stroke-width: 1.6px;
+            visible: root.checked;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.checked = !root.checked; }
+        }
+    }
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            wrap: word-wrap;
+        }
+        if root.hint != "": Text {
+            text: root.hint;
+            color: Theme.text-muted;
+            font-size: 10.5px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component InstallerWindow inherits Window {
+    title: "Install Muttstrap";
+    icon: @image-url("../assets/muttstrap_icon.png");
+    no-frame: true;
+    preferred-width: 540px;
+    preferred-height: 468px;
+    min-width: 540px;
+    max-width: 540px;
+    min-height: 468px;
+    max-height: 468px;
+    background: Theme.bg-base;
+
+    in-out property <string> app-version: "v1.0.0";
+    in-out property <string> title-label: "Install Muttstrap";
+    in-out property <string> folder-label: "Install Folder";
+    in-out property <string> portable-label: "Run Portable";
+    in-out property <string> cancel-label: "Cancel";
+    in-out property <string> install-label: "Install Muttstrap";
+    in-out property <string> install-dir: "";
+    in-out property <bool> create-start-menu: true;
+    in-out property <bool> create-desktop: true;
+    in-out property <bool> create-launch-roblox: false;
+    in-out property <bool> register-protocol: true;
+    in-out property <bool> launch-after: true;
+    in-out property <string> detected-note: "";
+    in-out property <string> error-text: "";
+
+    callback install-clicked();
+    callback portable-clicked();
+    callback cancel-clicked();
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        background: Theme.card;
+
+        WindowMoveArea {
+            width: parent.width;
+            height: 68px;
+        }
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                Image {
+                    width: 44px;
+                    height: 44px;
+                    source: @image-url("../assets/muttstrap_icon.png");
+                    image-fit: contain;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.title-label + " " + root.app-version;
+                        color: Theme.text;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Fast native Roblox bootstrapper & FastFlag manager for Windows 11.";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.folder-label;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                Rectangle {
+                    height: 34px;
+                    border-radius: 6px;
+                    background: Theme.search-bg;
+                    border-width: 1px;
+                    border-color: dir-in.has-focus ? Theme.play : Theme.dark-btn-border;
+                    dir-in := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        text <=> root.install-dir;
+                        color: Theme.text;
+                        font-family: Theme.mono;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                        single-line: true;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                spacing: 10px;
+                WizardCheck {
+                    label: "Create Start Menu shortcut";
+                    hint: "Adds Muttstrap to Windows 11 Start Menu with AppUserModelID for native notifications.";
+                    checked <=> root.create-start-menu;
+                }
+                WizardCheck {
+                    label: "Create Desktop shortcut";
+                    checked <=> root.create-desktop;
+                }
+                WizardCheck {
+                    label: "Create 'Launch Roblox' Desktop shortcut";
+                    checked <=> root.create-launch-roblox;
+                }
+                WizardCheck {
+                    label: "Register roblox:// & roblox-player: handlers";
+                    hint: "Routes roblox.com Play clicks through Muttstrap (can be toggled anytime in Settings).";
+                    checked <=> root.register-protocol;
+                }
+                WizardCheck {
+                    label: "Open Muttstrap after installation";
+                    checked <=> root.launch-after;
+                }
+            }
+
+            if root.detected-note != "": Rectangle {
+                border-radius: 6px;
+                background: #232b3d;
+                border-width: 1px;
+                border-color: #4666b0;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.detected-note;
+                        color: Theme.text-soft;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.error-text != "": Text {
+                text: root.error-text;
+                color: Theme.danger;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+                DarkButton {
+                    text: root.portable-label;
+                    clicked => { root.portable-clicked(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    DarkButton {
+                        text: root.cancel-label;
+                        clicked => { root.cancel-clicked(); }
+                    }
+                    LightButton {
+                        text: root.install-label;
+                        clicked => { root.install-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component UninstallWindow inherits Window {
+    title: "Uninstall Muttstrap";
+    icon: @image-url("../assets/muttstrap_icon.png");
+    no-frame: true;
+    preferred-width: 460px;
+    preferred-height: 296px;
+    min-width: 460px;
+    max-width: 460px;
+    min-height: 296px;
+    max-height: 296px;
+    background: Theme.bg-base;
+
+    in-out property <bool> purge-userdata: false;
+    in-out property <string> install-path: "";
+    in-out property <string> title-label: "Uninstall Muttstrap";
+    in-out property <string> cancel-label: "Cancel";
+    in-out property <string> remove-label: "Uninstall";
+
+    callback confirm-uninstall();
+    callback cancel-clicked();
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        background: Theme.card;
+
+        WindowMoveArea {
+            width: parent.width;
+            height: 60px;
+        }
+
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+                Image {
+                    width: 40px;
+                    height: 40px;
+                    source: @image-url("../assets/muttstrap_icon.png");
+                    image-fit: contain;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: root.title-label;
+                        color: Theme.text;
+                        font-size: 17px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Remove Muttstrap cleanly from this PC.";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            VerticalLayout {
+                spacing: 10px;
+                WizardCheck {
+                    label: "Remove app, shortcuts & Muttstrap protocol handlers";
+                    hint: "Other bootstrappers (Bloxstrap, Fishstrap, stock Roblox) are left untouched.";
+                    checked: true;
+                    enabled: false;
+                }
+                WizardCheck {
+                    label: "Also delete user data (%APPDATA%\\Muttstrap)";
+                    hint: "Deletes settings, FastFlags, saved accounts, mods, and playtime history.";
+                    checked <=> root.purge-userdata;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                DarkButton {
+                    text: root.cancel-label;
+                    clicked => { root.cancel-clicked(); }
+                }
+                Rectangle {
+                    height: 34px;
+                    width: ul.preferred-width + 28px;
+                    border-radius: 6px;
+                    background: uta.has-hover ? #dc2626 : #b91c1c;
+                    ul := Text {
+                        text: root.remove-label;
+                        color: #ffffff;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    uta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.confirm-uninstall(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,227 +1,126 @@
 <div align="center">
 
-<p align="center">
-    <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/masterstrap%20white.png#gh-dark-mode-only" width="380">
-    <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/masterstrap%20black.png#gh-light-mode-only" width="380">
-</p>
+<img src="assets/muttstrap_logo_t.png" alt="Muttstrap" width="360" />
 
-*A modern, fast, and secure bootstrapper / fastflag manager for Roblox.*
+# Muttstrap
 
-[![Downloads](https://img.shields.io/badge/downloads-400k-white)](https://github.com/Masterstrap/Masterstrap/releases/tag/Masterstrap)
-[![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/Masterstrap/Masterstrap/blob/main/LICENSE)
-[![Latest Release](https://img.shields.io/badge/release-v3.2.2-blueviolet)](https://github.com/Masterstrap/Masterstrap/releases)
-[![Discord](https://img.shields.io/badge/discord-10k_online-blue?logo=discord&logoColor=white)](https://discord.com/invite/T7ntt9dq3e)
+Native Roblox bootstrapper, FastFlag engine, and system toolkit for Windows 10/11 — written in Rust with [Slint](https://slint.dev).
 
-**Windows** · **Linux** · **Android** · **iOS** · **macOS** *(coming soon)*
+[![CI](https://img.shields.io/github/actions/workflow/status/4anti/Muttstrap/ci.yml?style=flat-square&label=CI&color=2b3137)](https://github.com/4anti/Muttstrap/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-MIT-2b3137?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2b3137?style=flat-square)](https://github.com/4anti/Muttstrap/releases/latest)
+[![Discord](https://img.shields.io/badge/Discord-Community-5865F2?style=flat-square)](https://discord.gg/CvYeehRCRE)
+
+[Download](#download) · [Interface](#interface) · [Features](#features) · [Security](#security) · [Build](#building-from-source) · [Contributing](CONTRIBUTING.md)
+
+<br />
+
+<img src=".github/showcase/hero-showcase.png" alt="Muttstrap FastFlag Editor and Launch Splash" width="96%" />
 
 </div>
 
 ---
 
-## **What Is Masterstrap**
+## Download
 
-**Masterstrap is an open source project distributed under a commercial model where we sell the compiled software. By making the source code fully public, we ensure absolute transparency and proven security, delivering a premium, risk free environment unlike generic free utilities that often compromise your system with unverified hidden scripts.**
+Available on [**GitHub Releases**](https://github.com/4anti/Muttstrap/releases/latest). No VC++ Redistributable required (`+crt-static`).
 
+| Package | Size | Purpose |
+|---|---|---|
+| **`MuttstrapSetup.exe`** *(recommended)* | `< 1 MB` | Lightweight signed web installer. Fetches `Muttstrap.exe` over HTTPS, verifies SHA-256 + Ed25519, and launches setup. |
+| **`Muttstrap.exe`** *(standalone)* | `~60 MB` | Single portable/self-installing executable with built-in first-run wizard, protocol handler, and one-click auto-updater. |
 
-## Star History
+## Interface
 
-<a href="https://www.star-history.com/?repos=masterstrap%2Fmasterstrap&type=date&legend=top-left">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=masterstrap/masterstrap&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=masterstrap/masterstrap&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=masterstrap/masterstrap&type=date&legend=top-left" />
- </picture>
-</a>
-
----
-
-## 📦 Platforms
-
-| Platform | Status | How to get it |
-| :--- | :---: | :--- |
-| 🪟 **Windows** 10 / 11 (x64) | ✅ Available | Command below, or `Masterstrap.exe` from [Releases](https://github.com/Masterstrap/Masterstrap/releases/latest) |
-| 🐧 **Linux** (x86_64, incl. WSL2) | ✅ Available | Command below, or `Masterstrap-linux-x64.tar.gz` from [Releases](https://github.com/Masterstrap/Masterstrap/releases/latest) |
-| 🤖 **Android** | ✅ Available | [Google Play](https://play.google.com/store/apps/details?id=com.masterstrap.app) or APK on [masterstrap.org/download](https://masterstrap.org/download/) |
-| 🍎 **iOS** | ✅ Available | IPA on [masterstrap.org/download](https://masterstrap.org/download/) |
-| 💻 **macOS** | 🕒 Coming soon | Follow the [Discord](https://discord.gg/masterstrap) for the release |
-
----
-
-## 🛠️ Installation
-
-### 🪟 Windows
-
-Open **PowerShell** and run:
-
-```powershell
-irm https://github.com/Masterstrap/Masterstrap/releases/latest/download/Masterstrap.exe -OutFile "$env:TEMP\Masterstrap.exe"; Start-Process "$env:TEMP\Masterstrap.exe"
-```
-
-Or download `Masterstrap.exe` from the [latest release](https://github.com/Masterstrap/Masterstrap/releases/latest) and run it.
-
-### 🐧 Linux
-
-Open a terminal and run (no `sudo` needed, everything goes into your home folder):
-
-```bash
-curl -fsSL https://dl.masterstrap.org/linux/install.sh | bash
-```
-
-Then start **Masterstrap** from your app menu, or run `masterstrap`. Run the same command again to update.
-
-To uninstall:
-
-```bash
-curl -fsSL https://dl.masterstrap.org/linux/install.sh | bash -s -- --uninstall
-```
-
-> Roblox runs on Linux through the [mocktail](https://github.com/komaruworld/mocktail) runtime (Apache-2.0), which the installer downloads and verifies for you.
-
-### 🤖 Android / 🍎 iOS
-
-Get the app from [Google Play](https://play.google.com/store/apps/details?id=com.masterstrap.app), or download the APK / IPA from [masterstrap.org/download](https://masterstrap.org/download/).
-
----
-
-<details open>
-<summary><b>View Features in Action</b></summary>
-<br/>
-
-<table width="60%" align="center" style="margin: 0 auto; border-collapse: collapse;">
+<table>
   <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/home.png" alt="Home" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🏠 Home</h3>
-      <p><i>Accounts, friends, join any game or server instance, best-region server finder and your recent games</i></p>
+    <td width="50%" align="center" valign="top">
+      <img src=".github/showcase/cutout-presets.png" alt="Flag Presets and Auto-Profiles" width="100%" />
+      <br />
+      <sub><strong>Flag Presets &amp; PlaceId Auto-Profiles</strong> — 56 built-in packs, merge inspector, and per-game auto-apply.</sub>
     </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/shop.png" alt="Shop" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🛒 Shop</h3>
-      <p><i>Pick a package and unlock premium features right inside the app</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/presets%20flag.png" alt="Preset Flags" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🎮 Preset Flags</h3>
-      <p><i>Curated flag sets for each game (Rivals, The Strongest Battlegrounds, Blox Fruits, Blade Ball...)</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/shader.png" alt="Shader" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>✨ Shader</h3>
-      <p><i>Tune lighting, sun, fog and atmosphere in real time, with shader and skybox presets</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/fastflag.png" alt="FastFlag" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>⚡ FastFlag Manager</h3>
-      <p><i>Manage your fastflags without editing the original file</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/fastflag%20settings.png" alt="FastFlag Settings" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🚀 FastFlag Settings</h3>
-      <p><i>Ready-made flags available in the software (gray sky, disable shadows, FPS...)</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/global.png" alt="Global" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🌍 Global</h3>
-      <p><i>Roblox's own settings, set from one place</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/mods.png" alt="Mods" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>⚙️ Mods</h3>
-      <p><i>Safe visual mods (skybox, crosshair, mouse cursor) without risking your account</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/optimizer.png" alt="Optimizer" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🔧 Optimizer</h3>
-      <p><i>Gaming, performance, power and privacy tweaks plus Ping Shield; every switch can be reverted</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/macro.png" alt="Macro" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>⌨️ Macro</h3>
-      <p><i>Per-game hotkey macros (Volleyball 4.2, The Strongest Battlegrounds, Blade Ball, Blox Fruits)</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/console.png" alt="Console" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🖥️ Console</h3>
-      <p><i>Live FastFlag injection with an activity log</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/intergrations.png" alt="Integrations" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🔌 Integrations</h3>
-      <p><i>Activity tracking, auto rejoin, Discord and Roblox Studio Rich Presence</i></p>
-    </td>
-  </tr>
-
-  <tr>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/appearance.png" alt="Appearance" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🎨 Appearance</h3>
-      <p><i>Themes and the look of the launcher</i></p>
-    </td>
-    <td valign="top" style="padding: 12px;">
-      <img src="https://github.com/Masterstrap/Masterstrap/blob/main/image/settings.png" alt="Settings" width="100%" style="border-radius: 6px; border: 1px solid #30363d;" />
-      <br/><br/>
-      <h3>🔒 Settings</h3>
-      <p><i>Launch via Masterstrap, Live FastFlag Injection, Multi Roblox and your license key</i></p>
+    <td width="50%" align="center" valign="top">
+      <img src=".github/showcase/cutout-optimizer.png" alt="Reversible Windows Optimizer" width="100%" />
+      <br />
+      <sub><strong>Reversible Windows Optimizer</strong> — Snapshot-backed system, GPU, power, ping, and cleanup controls.</sub>
     </td>
   </tr>
 </table>
+
+<div align="center">
+
+<img src=".github/showcase/cutout-console.png" alt="Live FastFlag Engine Console" width="92%" />
+<br />
+<sub><strong>Hybrid Engine Console</strong> — Layer-1 JSON sync, Layer-2 live memory injection, offset discovery, Health Check, and Crash Analyzer.</sub>
+
+<br /><br />
+
+<img src=".github/showcase/cutout-macros.png" alt="Game Macro Profiles" width="92%" />
+<br />
+<sub><strong>Game Macro Profiles</strong> — Foreground-scoped presets with hotkey bindings, import/export, and custom card artwork.</sub>
+
+</div>
+
+## Features
+
+| Category | Highlights |
+|---|---|
+| **Bootstrapper** | Isolated Roblox installs · Version pinning & channel switching · Background updates · Protocol handler (`roblox://`) |
+| **FastFlags** | Live memory engine · Auto-offsets & clean default revert · JSON Flag Editor · Conflict checker · `ClientAppSettings.json` sync |
+| **Presets & Games** | 56 public game presets (19 games) · Custom presets & merge tool · Per-game auto-profiles (`PlaceId`) · GlobalBasicSettings editor |
+| **Accounts & Launch** | Encrypted multi-account switcher · Cross-Device Login · Multi-instance launching · Auto window tiler · Config migration importer |
+| **Servers & Play** | Server browser · Lowest-ping finder · Recent servers · Discord Rich Presence (with Join) · Server region toasts |
+| **Customization** | Custom font picker · Emoji packs · Classic sounds & avatar mods · Visual themes & backdrops · Custom splash designer |
+| **Tweaks & Utilities** | Macro profiles · Reversible Windows optimizer · Avatar Shop browser · System tray controls · Playtime tracker |
+| **Diagnostics & UI** | Health Check · Crash Analyzer · Scrubbed runtime Console · Optional FFM companion mode · 26 languages (with RTL) |
+
+## Security
+
+Release workflows (`.github/workflows/release.yml`) generate SHA-256 digests and Ed25519 signatures for both `Muttstrap.exe` and `MuttstrapSetup.exe`:
+
+- **HTTPS-only delivery:** Both the web installer and self-updater refuse plain HTTP URLs and cross-scheme redirects.
+- **Cryptographic verification:** Downloaded binaries are hashed in-stream and checked with `ed25519_dalek::VerifyingKey::verify_strict` over `muttstrap-update-v1:{tag}:{sha256}` before touching disk. Any mismatch deletes `.part` immediately.
+- **Credential & log hygiene:** Account tokens use Windows DPAPI (`CryptProtectData`); runtime logs scrub `.ROBLOSECURITY`, launch tickets, private server codes, and local Windows usernames (`src/scrubber.rs`).
+
+Report vulnerabilities privately via [SECURITY.md](SECURITY.md).
+
+## Building from Source
+
+Requires Windows 10/11 (x64), stable Rust (MSVC), and the Windows SDK (`rc.exe` is picked up automatically by `build.rs`).
+
+```powershell
+git clone https://github.com/4anti/Muttstrap.git
+cd Muttstrap
+
+cargo run                            # Debug window (skips HKCU protocol takeover unless MUTTSTRAP_DEV_REGISTER=1)
+cargo test --all-targets             # Unit & headless Slint UI tests (never launches Roblox)
+cargo clippy --all-targets -- -D warnings
+cargo run -- --self-check            # Offline self-check suite
+cargo build --release                # -> target/release/muttstrap.exe
+```
+
+<details>
+<summary>Lightweight Web Installer (<code>MuttstrapSetup.exe</code>) &amp; Fork Overrides</summary>
+
+```powershell
+cargo test --manifest-path installer/Cargo.toml --all-targets
+cargo clippy --manifest-path installer/Cargo.toml --all-targets -- -D warnings
+cargo build --release --manifest-path installer/Cargo.toml
+```
+
+Compile-time environment variables for forks:
+- `MUTTSTRAP_RELEASE_API_URL` — Custom GitHub Releases API endpoint for both binaries
+- `MUTTSTRAP_ED25519_PUBKEY_HEX` — 64-char hex Ed25519 public key matching `MUTTSTRAP_SIGNING_KEY`
+- `MUTTSTRAP_LINK_GITHUB` / `MUTTSTRAP_LINK_DISCORD` — Custom header and About page links
+
 </details>
 
----
+## Contributing
 
-## ✨ Key Features
+Contributions are welcome. Review [CONTRIBUTING.md](CONTRIBUTING.md) for architecture rules (`src/win/` Win32 isolation, atomic writes, 26-locale parity, zero cookie logging) and run the full test, clippy, and `--self-check` suite before opening a PR.
 
-| | Tabs | Function |
-| :---: | :--- | :--- |
-| 🏠 | **Home** | Accounts, friends, join games / private servers, best-region server finder |
-| 🎮 | **Preset Flags** | Curated flags for each game, extremely effective |
-| ✨ | **Shader** | Real-time lighting, atmosphere and skybox presets |
-| ⚡ | **FastFlag** | Manage your fastflags without editing the original file |
-| 🛠️ | **FastFlag Settings** | Edit the flags available in the software |
-| 🌍 | **Global** | Set up preset settings in Roblox |
-| ⚙ | **Mods** | Visual tweaks that are safe in-game (skybox, crosshair, mouse cursor) |
-| 🔧 | **Optimizer** | System tweaks and Ping Shield, each one reversible |
-| ⌨️ | **Macro** | Hotkey macros for supported games |
-| 🖥️ | **Console** | Live FastFlag injection and logs |
-| 🔌 | **Integrations** | Discord Rich Presence, activity tracking, auto rejoin |
-| 📦 | **Auto Update** | Every new version of Roblox is picked up automatically |
+## Credits & License
 
----
-
-## Community & Support
-* Join the Masterstrap Discord https://discord.gg/masterstrap to get updates, discuss development, and share FastFlags
-
----
-
-## Developers
-* [Dan](https://discord.com/users/923252600952979477)
-
----
+- Released under the [**MIT License**](LICENSE).
+- Attribution for [**Masterstrap**](THIRD_PARTY_NOTICES.md#masterstrap-mit-license), [**Bloxstrap**](https://github.com/bloxstraplabs/bloxstrap), [**ExploitStrap**](https://github.com/ExploitStrap/ExploitStrap), and [**robloxmanager**](THIRD_PARTY_NOTICES.md#robloxmanager-mit-license) is documented in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- UI built with [**Slint**](https://slint.dev) under the Slint Royalty-free License (attribution preserved in **About -> Credits**; see [Slint terms](https://slint.dev/terms-and-conditions)).

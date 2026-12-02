@@ -1,0 +1,544 @@
+// Optimizer page — 7 tabs, search filter, snapshot/restore cards, Disk Cleanup, GPU & WindowTiler.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader, DarkButton, LightButton } from "../controls.slint";
+import { ComboFace } from "../settings_controls.slint";
+
+export struct TweakItem {
+    id: string,
+    title: string,
+    group: string,
+    description: string,
+    recommended: bool,
+    risk: string,
+    needs-restart: bool,
+    wants-restore-point: bool,
+    on: bool,
+}
+
+export struct TweakPair {
+    left: TweakItem,
+    has-right: bool,
+    right: TweakItem,
+}
+
+export struct CleanupItem {
+    id: string,
+    title: string,
+    path-hint: string,
+    size-text: string,
+}
+
+export global OptimizerState {
+    in-out property <int> tab: 0;
+    in-out property <string> search: "";
+    in-out property <[TweakPair]> tweak-rows;
+    in-out property <[CleanupItem]> cleanup-items;
+    in-out property <string> cleanup-total: "0 B";
+    in-out property <bool> has-snapshots: false;
+    in-out property <bool> busy: false;
+    in-out property <string> message: "";
+    in-out property <bool> message-error: false;
+
+    // Inline confirmation gate for Moderate tweaks
+    in-out property <string> confirm-id: "";
+    in-out property <string> confirm-title: "";
+    in-out property <bool> confirm-wants-rp: false;
+
+    // GPU profile & WindowTiler tools
+    in-out property <string> gpu-perf-mode: "Default";
+    in-out property <string> tile-layout: "Auto";
+
+    callback select-tab(int);
+    callback search-changed(string);
+    callback toggle-tweak(string, bool);
+    callback confirm-apply(bool);
+    callback cancel-confirm();
+    callback revert-all();
+    callback refresh-cleanup();
+    callback clean-item(string);
+    callback clean-all();
+    callback set-gpu-perf-mode(string);
+    callback export-nvidia-nip();
+    callback tile-windows(string);
+}
+
+// Text tab with a 2px white underline when active.
+component OptTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    width: t.preferred-width + 16px;
+    t := Text {
+        x: 8px;
+        y: 37px;
+        text: root.text;
+        color: root.active || ta.has-hover ? Theme.text : Theme.text-muted;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.active: Rectangle {
+        y: 59px;
+        height: 2px;
+        background: Theme.text;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Badge inherits Rectangle {
+    in property <string> text;
+    in property <color> fg;
+    height: 20px;
+    width: bt.preferred-width + 16px;
+    border-radius: 4px;
+    border-width: 1px;
+    bt := Text {
+        x: 8px;
+        height: root.height;
+        text: root.text;
+        color: root.fg;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+}
+
+// Controlled switch: never breaks one-way binding so cancelled UAC/prompts keep real state.
+component OptSwitch inherits Rectangle {
+    in property <bool> checked;
+    in property <bool> disabled: false;
+    callback toggled(bool);
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    opacity: root.disabled ? 0.5 : 1.0;
+    background: root.checked ? #e6ebef : (ta.has-hover && !root.disabled ? #353535 : #2d2d2d);
+    border-color: root.checked ? #f4f6f8 : #cdcdcd;
+    animate background, border-color { duration: 120ms; }
+    Rectangle {
+        x: root.checked ? root.width - 16px : 4px;
+        y: 4px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? #394047 : #cfcfcf;
+        animate x { duration: 140ms; easing: ease-out; }
+        animate background { duration: 120ms; }
+    }
+    ta := TouchArea {
+        enabled: !root.disabled;
+        clicked => { root.toggled(!root.checked); }
+    }
+}
+
+component TweakCard inherits Rectangle {
+    in property <TweakItem> tweak;
+    in property <bool> busy: false;
+    horizontal-stretch: 1;
+    height: 134px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    background: Theme.card;
+    Text {
+        x: 17px;
+        y: 15px;
+        width: root.width - 34px;
+        text: root.tweak.title;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 17px;
+        y: 41px;
+        height: 20px;
+        spacing: 6px;
+        alignment: start;
+        Badge { text: root.tweak.group; fg: #c8c8c8; background: #4b4b4b; border-color: #353535; }
+        if root.tweak.recommended: Badge {
+            text: Tr.opt-recommended-for-roblox;
+            fg: #00ff7f;
+            background: #274335;
+            border-color: #00ff7f;
+        }
+        if root.tweak.needs-restart: Badge {
+            text: Tr.opt-restart-required;
+            fg: #fbbf24;
+            background: #3d331f;
+            border-color: #d97706;
+        }
+    }
+    Text {
+        x: 17px;
+        y: 69px;
+        width: root.width - 34px;
+        text: root.tweak.description;
+        color: Theme.text-muted;
+        font-size: 12px;
+        overflow: elide;
+    }
+    Badge {
+        x: 17px;
+        y: 95px;
+        text: root.tweak.risk;
+        fg: root.tweak.risk == "Safe" ? #4ade80 : #fbbf24;
+        background: root.tweak.risk == "Safe" ? #2b3d31 : #3d331f;
+        border-color: root.tweak.risk == "Safe" ? #22c55e : #f59e0b;
+    }
+    Text {
+        x: 0px;
+        y: 101px;
+        width: root.width - 68px;
+        text: root.tweak.on ? Tr.opt-on : Tr.opt-off;
+        color: root.tweak.on ? #00ff7f : Theme.text-muted;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: right;
+    }
+    OptSwitch {
+        x: root.width - 57px;
+        y: 99px;
+        checked: root.tweak.on;
+        disabled: root.busy;
+        toggled(v) => { OptimizerState.toggle-tweak(root.tweak.id, v); }
+    }
+}
+
+export component OptimizerPage inherits VerticalLayout {
+    property <[string]> tabs: ["Gaming", "Performance", "Power Management", "User Experience", "Security and Privacy", "Ping Shield", "Disk Cleanup"];
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-optimizer-title;
+        subtitle: Tr.hdr-optimizer-sub;
+    }
+    Rectangle {
+        height: 73px;
+        HorizontalLayout {
+            x: 0px;
+            spacing: 10px;
+            alignment: start;
+            for name[i] in root.tabs: OptTab {
+                text: name;
+                active: i == OptimizerState.tab;
+                clicked => { OptimizerState.select-tab(i); }
+            }
+        }
+    }
+
+    if OptimizerState.tab < 6: Rectangle {
+        height: 32px;
+        border-radius: 4px;
+        background: #151516;
+        border-width: 1px;
+        border-color: #a4a4a5;
+        si := TextInput {
+            x: 11px;
+            width: parent.width - 22px;
+            height: parent.height;
+            text <=> OptimizerState.search;
+            color: Theme.text;
+            font-size: 14px;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { OptimizerState.search-changed(self.text); }
+        }
+        Text {
+            x: 11px;
+            height: parent.height;
+            text: Tr.opt-search;
+            color: Theme.text-dim;
+            font-size: 14px;
+            vertical-alignment: center;
+            visible: OptimizerState.search == "";
+        }
+    }
+
+    if OptimizerState.confirm-id != "": Rectangle {
+        height: 12px;
+    }
+    if OptimizerState.confirm-id != "": Rectangle {
+        height: 82px;
+        border-radius: 6px;
+        background: #332a1a;
+        border-width: 1px;
+        border-color: #d97706;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            Text {
+                text: Tr.opt-apply-moderate-tweak + OptimizerState.confirm-title;
+                color: #fde68a;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: Tr.opt-current-windows-values-will-be;
+                    color: Theme.text-soft;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                if OptimizerState.confirm-wants-rp: LightButton {
+                    text: Tr.opt-create-restore-point-apply;
+                    height: 30px;
+                    clicked => { OptimizerState.confirm-apply(true); }
+                }
+                LightButton {
+                    text: OptimizerState.confirm-wants-rp ? Tr.opt-apply-without-rp : Tr.opt-confirm-apply;
+                    height: 30px;
+                    clicked => { OptimizerState.confirm-apply(false); }
+                }
+                DarkButton {
+                    text: Tr.btn-cancel;
+                    height: 30px;
+                    clicked => { OptimizerState.cancel-confirm(); }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 18px; }
+
+    // Tabs 0..5: 2-column tweak card grid
+    if OptimizerState.tab < 6: VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 12px;
+        for pair in OptimizerState.tweak-rows: HorizontalLayout {
+            spacing: 12px;
+            TweakCard { tweak: pair.left; busy: OptimizerState.busy; }
+            if pair.has-right: TweakCard { tweak: pair.right; busy: OptimizerState.busy; }
+            if !pair.has-right: Rectangle { horizontal-stretch: 1; }
+        }
+        if OptimizerState.tweak-rows.length == 0: Rectangle {
+            height: 70px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            Text {
+                text: Tr.opt-no-optimizations-match-your-search;
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Tab 6: Safe Disk Cleanup
+    if OptimizerState.tab == 6: VerticalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 10px;
+        Rectangle {
+            height: 54px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                alignment: space-between;
+                VerticalLayout {
+                    alignment: center;
+                    Text { text: Tr.opt-safe-roblox-muttstrap-cache-cleanup; color: Theme.text; font-size: 14px; font-weight: 600; }
+                    Text { text: Tr.opt-reclaimable + OptimizerState.cleanup-total + Tr.opt-never-touches-globalbasicsettings-13-xml; color: Theme.text-muted; font-size: 11px; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    VerticalLayout {
+                        alignment: center;
+                        DarkButton { text: Tr.c-refresh; height: 30px; clicked => { OptimizerState.refresh-cleanup(); } }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        LightButton { text: Tr.opt-clean-all; height: 30px; clicked => { OptimizerState.clean-all(); } }
+                    }
+                }
+            }
+        }
+        for item in OptimizerState.cleanup-items: Rectangle {
+            height: 58px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: item.title; color: Theme.text; font-size: 13px; font-weight: 600; }
+                    Text { text: item.path-hint; color: Theme.text-muted; font-size: 11px; }
+                }
+                Text {
+                    text: item.size-text;
+                    color: Theme.text-soft;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    DarkButton {
+                        text: Tr.opt-clean;
+                        height: 30px;
+                        clicked => { OptimizerState.clean-item(item.id); }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 16px; }
+
+    // FooterStrip (Restore / Revert to Default + live status)
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Rectangle {
+            height: OptimizerState.message == "" ? 61px : 78px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            Text {
+                x: 17px;
+                y: 12px;
+                text: Tr.opt-moderate-changes-are-off-by;
+                color: Theme.text-muted;
+                font-size: 12px;
+            }
+            Text {
+                x: 17px;
+                y: 34px;
+                text: Tr.opt-revert-restores-every-change-made;
+                color: #8f8f8f;
+                font-size: 11px;
+            }
+            if OptimizerState.message != "": Text {
+                x: 17px;
+                y: 54px;
+                width: parent.width - 190px;
+                text: OptimizerState.message;
+                color: OptimizerState.message-error ? Theme.danger : #4ade80;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Rectangle {
+                // 140px in English; grows for longer translations, right edge stays 16px in
+                x: parent.width - self.width - 16px;
+                y: 12px;
+                width: max(140px, rev-label.preferred-width + 24px);
+                height: 36px;
+                border-radius: 4px;
+                background: OptimizerState.has-snapshots && !OptimizerState.busy
+                    ? (rev-ta.has-hover ? #4a2d2d : Theme.dark-btn)
+                    : #535353;
+                border-width: 1px;
+                border-color: OptimizerState.has-snapshots && !OptimizerState.busy
+                    ? (rev-ta.has-hover ? Theme.danger : Theme.dark-btn-border)
+                    : #3d3d3d;
+                rev-label := Text {
+                    text: OptimizerState.busy ? Tr.opt-working : Tr.opt-revert-to-default;
+                    color: OptimizerState.has-snapshots && !OptimizerState.busy ? Theme.text : #989898;
+                    font-size: 12px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rev-ta := TouchArea {
+                    enabled: OptimizerState.has-snapshots && !OptimizerState.busy;
+                    clicked => { OptimizerState.revert-all(); }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 12px; }
+
+    // GPU Profile & Multi-Window Tiler utility card (wired to src/gpu.rs and src/window_tiler.rs)
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Rectangle {
+            height: 68px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 14px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: Tr.opt-gpu-preference; color: Theme.text; font-size: 12px; font-weight: 600; }
+                        Text { text: Tr.opt-directx-nvidia-nip; color: Theme.text-muted; font-size: 10px; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ComboFace {
+                            width: 148px;
+                            height: 30px;
+                            value <=> OptimizerState.gpu-perf-mode;
+                            options: ["Default", "High Performance", "NVIDIA"];
+                            selected(m) => { OptimizerState.set-gpu-perf-mode(m); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        DarkButton {
+                            text: Tr.opt-export-nip;
+                            height: 30px;
+                            clicked => { OptimizerState.export-nvidia-nip(); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: Tr.opt-window-tiler; color: Theme.text; font-size: 12px; font-weight: 600; }
+                        Text { text: Tr.opt-grid-roblox-clients; color: Theme.text-muted; font-size: 10px; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ComboFace {
+                            width: 96px;
+                            height: 30px;
+                            value <=> OptimizerState.tile-layout;
+                            options: ["Auto", "1x2", "2x1", "2x2", "1x3", "3x1", "3x3"];
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        LightButton {
+                            text: Tr.opt-tile-roblox;
+                            height: 30px;
+                            clicked => { OptimizerState.tile-windows(OptimizerState.tile-layout); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

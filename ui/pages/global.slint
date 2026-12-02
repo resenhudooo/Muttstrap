@@ -1,0 +1,350 @@
+// Global page — offsets measured from global.png (1920x1080).
+// Bordered cards; rows inside a card are split by 1px #353535 dividers.
+import { Theme } from "../theme.slint";
+import { AutoSave } from "../autosave.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader } from "../controls.slint";
+import { Toggle, ComboFace } from "../settings_controls.slint";
+import { Prefs, GbsPrefs } from "../prefs.slint";
+
+component GCard inherits Rectangle {
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    background: Theme.card;
+    VerticalLayout {
+        padding: 1px;
+        spacing: 0px;
+        alignment: start;
+        @children
+    }
+}
+
+component GDivider inherits Rectangle {
+    height: 1px;
+    background: Theme.card-border;
+}
+
+// Section heading block between cards (51px: title ink 25px below the previous card).
+component GSection inherits Rectangle {
+    in property <string> text;
+    height: 51px;
+    Text {
+        x: 0px;
+        y: 20px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 600;
+    }
+}
+
+// Card header strip ("Rendering and Graphics"), 40px.
+component GHeader inherits Rectangle {
+    in property <string> text;
+    height: 40px;
+    Text {
+        x: 16px;
+        y: 12px;
+        text: root.text;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+}
+
+// Title + description text pair shared by every row type.
+component GText inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <length> title-y;
+    in property <length> desc-y;
+    in property <length> title-size: 11px;
+    Text { x: 16px; y: root.title-y; text: root.title; color: Theme.text; font-size: root.title-size; font-weight: 600; }
+    Text { x: 16px; y: root.desc-y; text: root.description; color: Theme.text-muted; font-size: 10px; }
+}
+
+// Row with a control on the right (56 for toggles, 60 for the combo).
+component GRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <length> body: 56px;
+    in property <length> ty: 11px;
+    in property <length> dy: 30px;
+    in property <length> ts: 11px;
+    height: root.body;
+    GText { title: root.title; description: root.description; title-y: root.ty; desc-y: root.dy; title-size: root.ts; }
+    HorizontalLayout {
+        x: 0px;
+        width: root.width - 16px;
+        height: self.preferred-height;
+        y: Math.floor((root.body - self.height) / 2px) * 1px;
+        alignment: end;
+        @children
+    }
+}
+
+// Avalonia-style slider: filled track left of the thumb, outline track right of it (drawn over the thumb).
+component GSlider inherits Rectangle {
+    in property <float> frac;
+    // fraction 0..1 under the pointer while it is pressed
+    callback dragged(float);
+    height: 16px;
+    // thumb centre snapped to a whole pixel so its edges stay crisp
+    property <length> cx: Math.round((8px + root.frac * (root.width - 16px)) / 1px) * 1px;
+    function pick(x: length) {
+        root.dragged(clamp((x - 8px) / (root.width - 16px), 0, 1));
+    }
+    Rectangle {
+        x: 0px;
+        y: 4px;
+        width: root.cx;
+        height: 8px;
+        border-radius: 4px;
+        background: #4a4a4a;
+    }
+    Rectangle {
+        x: root.cx - 8px;
+        y: 0px;
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        background: #383838;
+        border-width: 1px;
+        border-color: #474747;
+    }
+    Rectangle {
+        x: root.cx;
+        y: 4px;
+        width: root.width - root.cx;
+        height: 8px;
+        clip: true;
+        Rectangle {
+            x: -root.cx;
+            width: root.width;
+            height: 8px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+        }
+    }
+    // taller than the 16px track so the thumb is easy to grab
+    ta := TouchArea {
+        y: -6px;
+        height: 28px;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.pick(self.mouse-x);
+            }
+        }
+        moved => { root.pick(self.mouse-x); }
+    }
+}
+
+// Slider row: title/description, value top-right, slider underneath (93px).
+component GSliderRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <float> value;
+    in property <float> minimum;
+    in property <float> maximum;
+    in property <float> step: 1;
+    in property <int> decimals: 0;
+    // new value, already snapped to `step`
+    callback changed(float);
+    height: 93px;
+    GText { title: root.title; description: root.description; title-y: 11px; desc-y: 33px; }
+    Text {
+        x: 0px;
+        y: 12px;
+        width: root.width - 17px;
+        text: root.value.to-fixed(root.decimals);
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: right;
+    }
+    GSlider {
+        x: 24px;
+        y: 61px;
+        width: root.width - 48px;
+        frac: (root.value - root.minimum) / (root.maximum - root.minimum);
+        dragged(f) => {
+            root.changed(root.minimum + Math.round(f * (root.maximum - root.minimum) / root.step) * root.step);
+            AutoSave.poke();
+        }
+    }
+}
+
+// Font Size combo: shared ComboFace at 200x36 with a 2px border.
+component GCombo inherits ComboFace {
+    width: 200px;
+    height: 36px;
+    border-width: 2px;
+    chevron-inset: 24px;
+    chevron-size: 11px;
+    chevron-dy: -1px;
+}
+
+// FPS cap picker (below the reference fold; segmented control per spec).
+component GSegments inherits HorizontalLayout {
+    in property <int> selected: 4;
+    in property <[string]> items;
+    callback picked(int);
+    spacing: 0px;
+    alignment: end;
+    for item[i] in root.items: Rectangle {
+        width: 72px;
+        height: 32px;
+        border-radius: 4px;
+        background: i == root.selected ? #e6ebef : (sta.has-hover ? #333333 : #252525);
+        border-width: 1px;
+        border-color: #3a3a3a;
+        Text {
+            text: item;
+            color: i == root.selected ? #141416 : Theme.text-muted;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        sta := TouchArea { clicked => { root.picked(i); AutoSave.poke(); } }
+    }
+}
+
+export component GlobalPage inherits VerticalLayout {
+    // Values live in GbsPrefs (Roblox's GlobalBasicSettings_13.xml, see src/global_settings.rs).
+    // FPS Cap shares Prefs.fps-limit with the FastFlag page; "Unlimited" stands for 3000.
+    property <[string]> fps-values: ["60", "120", "144", "240", "3000"];
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-global-title;
+        subtitle: Tr.hdr-global-sub;
+    }
+    Rectangle { height: 31px; }
+    GCard {
+        GRow {
+            body: 57px;
+            ty: 12px;
+            dy: 31px;
+            ts: 12px;
+            title: Tr.glb-set-as-read-only;
+            description: Tr.glb-prevent-roblox-from-overriding-global;
+            Toggle { checked <=> GbsPrefs.read-only; }
+        }
+    }
+
+    GSection { text: Tr.sec-mod-presets; }
+    GCard {
+        GHeader { text: Tr.c-rendering-and-graphics; }
+        GDivider { }
+        GSliderRow {
+            title: Tr.glb-graphics-quality;
+            description: Tr.glb-set-the-graphics-quality-of;
+            minimum: 1;
+            maximum: 10;
+            value: GbsPrefs.graphics-quality;
+            changed(v) => { GbsPrefs.graphics-quality = Math.round(v); }
+        }
+    }
+    Rectangle { height: 16px; }
+    GCard {
+        GHeader { text: Tr.glb-graphic-advanced; }
+        GDivider { }
+        GRow {
+            title: Tr.glb-max-quality-enabled;
+            description: Tr.glb-enables-maximum-graphics-quality-mode;
+            Toggle { checked <=> GbsPrefs.max-quality; }
+        }
+        GDivider { }
+        GSliderRow {
+            title: Tr.glb-graphics-quality-level;
+            description: Tr.glb-adjusts-the-in-game-graphics;
+            minimum: 1;
+            maximum: 21;
+            value: GbsPrefs.graphics-quality-level;
+            changed(v) => { GbsPrefs.graphics-quality-level = Math.round(v); }
+        }
+    }
+
+    GSection { text: Tr.glb-user-interface-and-layout; }
+    GCard {
+        GSliderRow {
+            title: Tr.glb-transparency;
+            description: Tr.glb-custom-transparency-for-ui-elements;
+            minimum: 0;
+            maximum: 1;
+            step: 0.1;
+            decimals: 1;
+            value: GbsPrefs.transparency;
+            changed(v) => { GbsPrefs.transparency = v; }
+        }
+        GDivider { }
+        GRow {
+            title: Tr.glb-reduced-motion;
+            description: Tr.glb-removes-the-animation-on-the;
+            Toggle { checked <=> GbsPrefs.reduced-motion; }
+        }
+        GDivider { }
+        GRow {
+            body: 60px;
+            ty: 13px;
+            dy: 31px;
+            title: Tr.glb-font-size;
+            description: Tr.glb-choose-how-large-the-font;
+            GCombo { value <=> GbsPrefs.font-size; options: ["Default", "Large", "Larger", "Largest"]; }
+        }
+    }
+
+    GSection { text: Tr.glb-other; }
+    GCard {
+        Rectangle {
+            height: 103px;
+            GText {
+                title: Tr.glb-mouse-sensitivity;
+                description: Tr.glb-change-how-fast-the-camera;
+                title-y: 12px;
+                desc-y: 31px;
+            }
+            Rectangle {
+                x: 16px;
+                y: 55px;
+                width: parent.width - 32px;
+                height: 32px;
+                border-radius: 4px;
+                background: Theme.input-bg;
+                border-width: 1px;
+                border-color: ms.has-focus ? #5a5a5a : #404040;
+                ms := TextInput {
+                    x: 11px;
+                    y: 1px;
+                    width: parent.width - 22px;
+                    height: parent.height;
+                    text <=> GbsPrefs.mouse-sensitivity;
+                    edited => { AutoSave.poke(); }
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    single-line: true;
+                }
+            }
+        }
+        GDivider { }
+        GRow {
+            body: 60px;
+            ty: 12px;
+            dy: 31px;
+            title: Tr.glb-fps-cap;
+            description: Tr.glb-set-the-maximum-frames-per;
+            GSegments {
+                items: ["60", "120", "144", "240", "Unlimited"];
+                // anything that is not one of the four presets shows as Unlimited
+                selected: Prefs.fps-limit == "60" ? 0 : Prefs.fps-limit == "120" ? 1 : Prefs.fps-limit == "144" ? 2 : Prefs.fps-limit == "240" ? 3 : 4;
+                picked(i) => { Prefs.fps-limit = root.fps-values[i]; }
+            }
+        }
+    }
+}

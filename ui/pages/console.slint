@@ -1,0 +1,716 @@
+// Console page — live config & mod sync status tiles, actions, Health Check, Crash Analyzer, and Activity Log.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader, LightButton, DarkButton } from "../controls.slint";
+
+export struct LogLine { prefix: string, message: string, tint: color }
+
+export struct HistoryEntry {
+    place-id: string,
+    game-name: string,
+    job-id: string,
+    server-kind: string,
+    region: string,
+    duration-text: string,
+    last-seen: string,
+}
+
+export global ConsoleBridge {
+    in-out property <string> json-file: "fastflags.json";
+    in-out property <string> flag-count-label: "0 Flags";
+    in-out property <string> sync-status: "Ready";
+    in-out property <string> applied-count-label: "0 Flags";
+    in-out property <string> live-engine-status: "Layer 1 JSON ready (Live Memory idle)";
+    in-out property <bool> roblox-running: false;
+    in-out property <string> roblox-proc-summary: "Roblox not running";
+    in-out property <string> log-search: "";
+    in-out property <string> log-category: "All";
+    in-out property <int> active-tab: 0; // 0 = Runtime Log, 1 = Session History, 2 = Live Engine & RPC
+    in-out property <[HistoryEntry]> history;
+    in-out property <string> total-playtime: "0m";
+    in-out property <bool> full-log: false;
+    in-out property <bool> busy: false;
+    in-out property <string> report-title: "";
+    in-out property <string> report-text: "";
+    in-out property <bool> report-open: false;
+
+    callback apply-sync();
+    callback restore-config();
+    callback discover-offsets();
+    callback export-offsets(string);
+    callback revert-live-defaults();
+    callback run-health-check();
+    callback run-crash-analyzer();
+    callback full-log-toggled(bool);
+    callback kill-roblox();
+    callback open-log-file();
+    callback copy-log();
+    callback log-filter-changed();
+    callback copy-history-job(string);
+    callback rejoin-history(string, string);
+    callback clear-history();
+}
+
+component StatTile inherits Rectangle {
+    in property <string> caption;
+    in property <string> value;
+    height: 64px;
+    border-radius: 6px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    Text {
+        x: 15px;
+        y: 13px;
+        width: parent.width - 30px;
+        text: root.caption;
+        color: Theme.text-muted;
+        font-size: 11px;
+        overflow: elide;
+    }
+    Text {
+        x: 15px;
+        y: 34px;
+        width: parent.width - 30px;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12.5px;
+        font-weight: 700;
+        overflow: elide;
+    }
+}
+
+component ConsoleActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    // room kept free on the right (for a drop-down chevron); the label centres in what is left
+    in property <length> label-right: 0px;
+    callback clicked;
+    height: 32px;
+    min-width: label.preferred-width + 28px + root.label-right;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.primary ? #4a63b8 : #3a3a3a;
+    background: !root.enabled
+        ? #252528
+        : (ta.pressed ? #252525 : (ta.has-hover ? (root.primary ? #35477d : #3c3c3c) : (root.primary ? #2b3860 : #2a2a2a)));
+    opacity: root.enabled ? 1 : 0.6;
+    label := Text {
+        x: 0px;
+        y: -1px;
+        width: root.width - root.label-right;
+        height: root.height;
+        text: root.text;
+        color: root.primary ? Theme.text : #c5cad3;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One export button with a format menu (.HPP / .JSON / .TXT) instead of three buttons.
+component ExportOffsetsButton inherits Rectangle {
+    in property <bool> enabled: true;
+    min-width: btn.min-width;
+    height: 32px;
+    btn := ConsoleActionButton {
+        width: parent.width;
+        height: parent.height;
+        text: Tr.btn-export-offsets;
+        label-right: 16px;
+        enabled: root.enabled;
+        clicked => { menu.show(); }
+    }
+    // drop-down chevron (drawn: the UI font has no reliable arrow glyph)
+    Path {
+        // 14px button padding, 9px chevron: right-aligned, 7px clear of the label
+        x: root.width - 23px;
+        y: (root.height - 5px) / 2;
+        width: 9px;
+        height: 5px;
+        viewbox-width: 9;
+        viewbox-height: 5;
+        commands: "M 0.5 0.5 L 4.5 4.5 L 8.5 0.5";
+        stroke: #c5cad3;
+        stroke-width: 1.6px;
+        opacity: root.enabled ? 1 : 0.6;
+    }
+    menu := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: max(root.width, 140px);
+        Rectangle {
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            background: #232326;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for fmt in [
+                    { id: "hpp", label: ".HPP" },
+                    { id: "json", label: ".JSON" },
+                    { id: "txt", label: ".TXT" },
+                ]: Rectangle {
+                    height: 28px;
+                    border-radius: 4px;
+                    background: item-ta.has-hover ? #3c3c3c : transparent;
+                    Text {
+                        x: 10px;
+                        height: parent.height;
+                        text: fmt.label;
+                        color: #c5cad3;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    item-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ConsoleBridge.export-offsets(fmt.id); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Config group: sync, restore and diagnostics.
+component ConsoleConfigActions inherits HorizontalLayout {
+    spacing: 8px;
+    ConsoleActionButton {
+        text: Tr.btn-apply-sync;
+        primary: true;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.apply-sync(); }
+    }
+    ConsoleActionButton {
+        text: Tr.btn-restore;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.restore-config(); }
+    }
+    ConsoleActionButton {
+        text: Tr.btn-health-check;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.run-health-check(); }
+    }
+    ConsoleActionButton {
+        text: Tr.btn-crash-analyzer;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.run-crash-analyzer(); }
+    }
+}
+
+// Live-engine group: offsets and live revert.
+component ConsoleLiveActions inherits HorizontalLayout {
+    spacing: 8px;
+    ConsoleActionButton {
+        text: Tr.con-discover-offsets;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.discover-offsets(); }
+    }
+    ExportOffsetsButton { enabled: !ConsoleBridge.busy; }
+    ConsoleActionButton {
+        text: Tr.con-revert-live;
+        enabled: !ConsoleBridge.busy;
+        clicked => { ConsoleBridge.revert-live-defaults(); }
+    }
+}
+
+component CheckBox inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: #ffffff;
+    background: #2d323e;
+    Path {
+        x: 2px;
+        y: 2px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1.2 5.2 L 3.9 7.9 L 8.8 2.2";
+        stroke: #ffffff;
+        stroke-width: 1.4px;
+        visible: root.checked;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component ConsolePage inherits VerticalLayout {
+    in property <[LogLine]> log;   // src/log.rs
+    in-out property <bool> full-log <=> ConsoleBridge.full-log;
+    callback clear-log();
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-console-title;
+        subtitle: Tr.hdr-console-sub;
+    }
+    Rectangle { height: 22px; }
+    HorizontalLayout {
+        spacing: 10px;
+        padding-right: 10px;
+        StatTile { caption: Tr.con-json-file; value: ConsoleBridge.json-file; }
+        StatTile { caption: Tr.con-count; value: ConsoleBridge.flag-count-label; }
+        StatTile { caption: Tr.con-config-mod-sync; value: ConsoleBridge.sync-status; }
+        StatTile { caption: Tr.con-applied-flags; value: ConsoleBridge.applied-count-label; }
+    }
+    Rectangle { height: 10px; }
+    Rectangle {
+        height: 36px;
+        border-radius: 5px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            Text {
+                text: Tr.con-hybrid-engine;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: ConsoleBridge.live-engine-status;
+                color: Theme.text-soft;
+                font-family: Theme.mono;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+    }
+    Rectangle { height: 8px; }
+    // Live Attached Roblox Process Monitor bar
+    Rectangle {
+        height: 40px;
+        border-radius: 5px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: ConsoleBridge.roblox-running ? #1f5c35 : Theme.card-border;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: ConsoleBridge.roblox-running ? Theme.success : #6b6b70;
+                }
+            }
+            Text {
+                text: Tr.con-roblox-process;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: ConsoleBridge.roblox-proc-summary;
+                color: ConsoleBridge.roblox-running ? #86efac : Theme.text-soft;
+                font-family: Theme.mono;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                DarkButton {
+                    height: 26px;
+                    text: Tr.con-open-log;
+                    clicked => { ConsoleBridge.open-log-file(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 26px;
+                    min-width: kl.preferred-width + 20px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: ConsoleBridge.roblox-running ? #7f1d1d : Theme.card-border;
+                    background: !ConsoleBridge.roblox-running
+                        ? #232326
+                        : (kta.has-hover ? #7f1d1d : #4c1d1d);
+                    opacity: ConsoleBridge.roblox-running ? 1 : 0.45;
+                    kl := Text {
+                        text: Tr.con-kill-roblox;
+                        color: ConsoleBridge.roblox-running ? #fecaca : Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    kta := TouchArea {
+                        enabled: ConsoleBridge.roblox-running;
+                        mouse-cursor: ConsoleBridge.roblox-running ? pointer : default;
+                        clicked => { ConsoleBridge.kill-roblox(); }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle { height: 12px; }
+    // Two button groups: side by side when they fit, stacked when the window is narrow (never off-screen).
+    Rectangle {
+        property <bool> wide: cfg-actions.preferred-width + 8px + live-actions.preferred-width <= self.width;
+        height: self.wide ? 32px : 72px;
+        cfg-actions := ConsoleConfigActions {
+            x: 0px;
+            y: 0px;
+            width: self.preferred-width;
+            height: 32px;
+        }
+        live-actions := ConsoleLiveActions {
+            x: parent.wide ? cfg-actions.width + 8px : 0px;
+            y: parent.wide ? 0px : 40px;
+            width: self.preferred-width;
+            height: 32px;
+        }
+    }
+
+    if ConsoleBridge.report-open: VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 14px; }
+        Rectangle {
+            height: 230px;
+            border-radius: 6px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                HorizontalLayout {
+                    height: 30px;
+                    spacing: 8px;
+                    Text {
+                        text: ConsoleBridge.report-title;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    LightButton {
+                        height: 28px;
+                        text: Tr.c-copy;
+                        clicked => {
+                            rt.select-all();
+                            rt.copy();
+                        }
+                    }
+                    DarkButton {
+                        height: 28px;
+                        text: Tr.btn-close;
+                        clicked => { ConsoleBridge.report-open = false; }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    background: #1e1e20;
+                    clip: true;
+                    Flickable {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        content-height: max(self.height, rt.preferred-height);
+                        rt := TextInput {
+                            width: parent.width;
+                            text: ConsoleBridge.report-text;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-soft;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 14px; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for t in [
+            { id: 0, label: Tr.con-runtime-log },
+            { id: 1, label: Tr.con-session-server-history + ConsoleBridge.total-playtime + ")" },
+        ]: Rectangle {
+            height: 30px;
+            width: tl.preferred-width + 24px;
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: ConsoleBridge.active-tab == t.id ? Theme.play : Theme.card-border;
+            background: ConsoleBridge.active-tab == t.id ? #24335c : Theme.card;
+            tl := Text {
+                text: t.label;
+                color: Theme.text;
+                font-size: 11px;
+                font-weight: ConsoleBridge.active-tab == t.id ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { ConsoleBridge.active-tab = t.id; }
+            }
+        }
+    }
+    Rectangle { height: 10px; }
+
+    if ConsoleBridge.active-tab == 1: Rectangle {
+        height: ConsoleBridge.report-open ? 320px : 460px;
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: Tr.con-recent-roblox-sessions-servers + ConsoleBridge.history.length + ")";
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                DarkButton {
+                    height: 28px;
+                    text: Tr.con-clear-history;
+                    clicked => { ConsoleBridge.clear-history(); }
+                }
+            }
+            if ConsoleBridge.history.length == 0: Text {
+                height: 80px;
+                text: Tr.con-no-recorded-game-sessions-yet;
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if ConsoleBridge.history.length > 0: Flickable {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for item in ConsoleBridge.history: Rectangle {
+                        height: 54px;
+                        border-radius: 5px;
+                        background: #202024;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: item.game-name + "  •  " + item.server-kind + (item.region != "" ? " (" + item.region + ")" : "");
+                                    color: Theme.text;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: Tr.con-place + item.place-id + "  •  " + item.duration-text + "  •  " + item.last-seen;
+                                    color: Theme.text-muted;
+                                    font-family: Theme.mono;
+                                    font-size: 10.5px;
+                                    overflow: elide;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                if item.job-id != "": DarkButton {
+                                    height: 28px;
+                                    text: Tr.con-copy-jobid;
+                                    clicked => { ConsoleBridge.copy-history-job(item.job-id); }
+                                }
+                                LightButton {
+                                    height: 28px;
+                                    text: Tr.con-rejoin;
+                                    clicked => { ConsoleBridge.rejoin-history(item.place-id, item.job-id); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Activity log panel
+    if ConsoleBridge.active-tab == 0: Rectangle {
+        height: ConsoleBridge.report-open ? 340px : 480px;
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            HorizontalLayout {
+                height: 30px;
+                spacing: 10px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Text { text: Tr.con-activity-log; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle { width: 1px; height: 14px; background: Theme.card-border; }
+                    Text { text: root.log.length + Tr.con-entries; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { width: 1px; height: 14px; background: Theme.card-border; }
+                    VerticalLayout {
+                        alignment: center;
+                        CheckBox {
+                            checked <=> ConsoleBridge.full-log;
+                            toggled(v) => { ConsoleBridge.full-log-toggled(v); }
+                        }
+                    }
+                    Text { text: Tr.con-full-log; color: Theme.text; font-size: 10.5px; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+                    DarkButton {
+                        height: 28px;
+                        text: Tr.con-copy-log;
+                        clicked => { ConsoleBridge.copy-log(); }
+                    }
+                    DarkButton {
+                        height: 28px;
+                        text: Tr.con-clear;
+                        clicked => { root.clear-log(); }
+                    }
+                }
+            }
+            // Search & category filter bar
+            HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                alignment: stretch;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    border-radius: 4px;
+                    background: Theme.search-bg;
+                    border-width: 1px;
+                    border-color: lsi.has-focus ? #6a6a6a : Theme.dark-btn-border;
+                    lsi := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text <=> ConsoleBridge.log-search;
+                        color: Theme.text;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        edited => { ConsoleBridge.log-filter-changed(); }
+                    }
+                    Text {
+                        x: 8px;
+                        text: Tr.con-search-activity-logs;
+                        color: Theme.text-dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        visible: ConsoleBridge.log-search == "";
+                    }
+                }
+                for cat in ["All", "Launch", "FFM", "LiveFlags", "Sync", "Errors"]: Rectangle {
+                    width: ct.preferred-width + 14px;
+                    height: 26px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: ConsoleBridge.log-category == cat ? Theme.play : Theme.dark-btn-border;
+                    background: ConsoleBridge.log-category == cat ? #24335c : (cta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+                    ct := Text {
+                        text: cat;
+                        color: Theme.text;
+                        font-size: 10.5px;
+                        font-weight: ConsoleBridge.log-category == cat ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    cta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            ConsoleBridge.log-category = cat;
+                            ConsoleBridge.log-filter-changed();
+                        }
+                    }
+                }
+            }
+            // log well
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                background: #1e1e20;
+                clip: true;
+                Flickable {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: parent.height - 2px;
+                    VerticalLayout {
+                        alignment: start;
+                        for line in root.log: Rectangle {
+                            background: la.has-hover ? #4a4a4a : transparent;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                padding-top: 1px;
+                                padding-bottom: 1px;
+                                spacing: 8px;
+                                Text { text: line.prefix; color: Theme.text; font-family: Theme.mono; font-size: 11px; font-weight: 700; horizontal-stretch: 0; }
+                                Text { text: line.message; color: line.tint == transparent ? Theme.text : line.tint; font-family: Theme.mono; font-size: 11px; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            la := TouchArea { }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

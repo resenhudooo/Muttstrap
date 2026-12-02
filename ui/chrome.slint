@@ -1,0 +1,215 @@
+// Custom title bar (frameless window). Positions measured from home.png at 1920x1080.
+import { Theme } from "theme.slint";
+import { Tr } from "i18n.slint";
+import { UpdatePill } from "update.slint";
+import { Glyph } from "controls.slint";
+import { IconPlay, IconDiscord, IconGitHub } from "icons.slint";
+
+// One page match under the title-bar search box (filled by src/search.rs).
+export struct SearchHit { label: string, page: int }
+
+// Tracks whether Discord/GitHub URLs are populated (buttons remain visible even while empty).
+export global LinksState {
+    in-out property <bool> has-github: false;
+    in-out property <bool> has-discord: false;
+}
+
+component SocialButton inherits Rectangle {
+    callback clicked;
+    width: 35px;
+    height: 35px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.social-border;
+    background: ta.pressed ? Theme.chrome-press : (ta.has-hover ? Theme.chrome-hover : transparent);
+    animate background { duration: 110ms; }
+    @children
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Window control: rounded hover chip inside the caption group; `danger` turns it red (close).
+component CaptionButton inherits Rectangle {
+    in property <bool> danger: false;
+    out property <bool> hot: ta.has-hover;
+    callback clicked;
+    width: 32px;
+    height: 29px;
+    border-radius: 6px;
+    background: ta.pressed ? (root.danger ? #c4343a : Theme.chrome-press)
+        : (ta.has-hover ? (root.danger ? #e5484d : #ffffff1c) : transparent);
+    animate background { duration: 110ms; }
+    @children
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// 10x10 line icon centred in a caption button (crisp 1.25px strokes instead of tiny glyphs).
+component CapIcon inherits Path {
+    in property <bool> hot;
+    // centred in the 32x29 CaptionButton, snapped to whole pixels
+    x: 10px;
+    y: 9px;
+    width: 11px;
+    height: 11px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    stroke: root.hot ? #ffffff : Theme.text-soft;
+    stroke-width: 1.25px;
+    fill: transparent;
+}
+
+export component TitleBar inherits Rectangle {
+    in property <bool> maximized;
+    in-out property <string> search-text <=> si.text;
+    callback search-edited(string);
+    callback search-accepted();
+    callback minimize();
+    callback toggle-maximize();
+    callback close-window();
+    callback quick-launch();
+    callback open-link(string);
+
+    height: Theme.titlebar-h;
+
+    WindowMoveArea {
+        width: root.width;
+        height: root.height;
+    }
+
+    // --- logo lockup ---
+    Image {
+        x: 23px;
+        y: 14px;
+        width: 30px;
+        height: 30px;
+        source: @image-url("../assets/muttstrap_icon.png");
+        image-fit: contain;
+    }
+    HorizontalLayout {
+        x: 56px;
+        y: -1px;
+        height: root.height;
+        spacing: 8px;
+        alignment: start;
+        Text {
+            text: "Muttstrap";
+            color: Theme.text;
+            font-size: 17px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        // version + update checker (click: check again / open the waiting update)
+        VerticalLayout {
+            alignment: center;
+            padding-left: 4px;
+            UpdatePill { }
+        }
+    }
+
+    // --- global search (absolutely centred) ---
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 12px;
+        width: 360px;
+        height: 31px;
+        border-radius: 6px;
+        background: Theme.search-bg;
+        border-width: 1px;
+        border-color: si.has-focus ? #6a6a6a : Theme.search-border;
+        Glyph {
+            x: 10px;
+            y: 0px;
+            width: 18px;
+            height: 31px;
+            text: "\u{E721}";
+            font-size: 14px;
+            color: #c8c8c8;
+            stroke-width: 0px;
+        }
+        si := TextInput {
+            x: 35px;
+            y: 0px;
+            width: 230px;
+            height: 31px;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            single-line: true;
+            edited => { root.search-edited(self.text); }
+            accepted => { root.search-accepted(); }
+        }
+        Text {
+            x: 34px;
+            y: 1px;
+            height: 31px;
+            text: Tr.search-placeholder;
+            color: Theme.text-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+            visible: si.text == "";
+        }
+        Text {
+            x: 360px - self.width - 12px;
+            y: 0px;
+            height: 31px;
+            text: "Ctrl K";
+            color: Theme.text-dim;
+            font-size: 9px;
+            vertical-alignment: center;
+        }
+    }
+
+    // --- right cluster: quick launch + Discord & GitHub ---
+    HorizontalLayout {
+        x: root.width - 132px - self.preferred-width;
+        y: 13px;
+        height: 35px;
+        spacing: 7px;
+        alignment: end;
+        SocialButton {
+            clicked => { root.quick-launch(); }
+            IconPlay { x: 7px; y: 7px; width: 21px; height: 21px; color: Theme.text-soft; }
+        }
+        SocialButton {
+            clicked => { root.open-link("discord"); }
+            IconDiscord { x: 7px; y: 7px; width: 21px; height: 21px; color: Theme.text-soft; }
+        }
+        SocialButton {
+            clicked => { root.open-link("github"); }
+            IconGitHub { x: 9px; y: 9px; width: 17px; height: 17px; color: Theme.text-soft; }
+        }
+    }
+
+    // --- window controls: one framed group, same height and border as the social buttons ---
+    Rectangle {
+        x: root.width - 14px - self.width;
+        y: 13px;
+        width: 106px;
+        height: 35px;
+        border-radius: 9px;
+        border-width: 1px;
+        border-color: Theme.social-border;
+        background: #ffffff06;
+        HorizontalLayout {
+            padding: 3px;
+            spacing: 2px;
+            min-btn := CaptionButton {
+                clicked => { root.minimize(); }
+                CapIcon { hot: min-btn.hot; commands: "M 1 5.5 L 9 5.5"; }
+            }
+            max-btn := CaptionButton {
+                clicked => { root.toggle-maximize(); }
+                if !root.maximized: CapIcon { hot: max-btn.hot; commands: "M 1.6 1.6 L 8.4 1.6 L 8.4 8.4 L 1.6 8.4 Z"; }
+                if root.maximized: CapIcon { hot: max-btn.hot; commands: "M 1.2 3.4 L 6.6 3.4 L 6.6 8.8 L 1.2 8.8 Z M 3.4 3.4 L 3.4 1.2 L 8.8 1.2 L 8.8 6.6 L 6.6 6.6"; }
+            }
+            close-btn := CaptionButton {
+                danger: true;
+                clicked => { root.close-window(); }
+                CapIcon { hot: close-btn.hot; commands: "M 1.4 1.4 L 8.6 8.6 M 8.6 1.4 L 1.4 8.6"; }
+            }
+        }
+    }
+}

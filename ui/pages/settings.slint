@@ -1,0 +1,1061 @@
+// Settings page — app behavior toggles, PrivacyMode, StreamMode, Versions Manager hook,
+// Selective Disk Cleanup, and Automatic + Selective Multi-Bootstrapper Importer.
+import { Theme } from "../theme.slint";
+import { AutoSave } from "../autosave.slint";
+import { Tr } from "../i18n.slint";
+import { Prefs } from "../prefs.slint";
+import { Card, PageHeader, LightButton, DarkButton, HelpTip } from "../controls.slint";
+import { Toggle, ComboFace } from "../settings_controls.slint";
+
+export struct ImportSourceItem {
+    label: string,
+    summary: string,
+    path-display: string,
+    avail-fast-flags: bool,
+    avail-mods: bool,
+    avail-settings-fps: bool,
+    avail-integrations: bool,
+    avail-version-profiles: bool,
+    avail-accounts: bool,
+}
+
+export global SettingsBridge {
+    in-out property <bool> privacy-mode: false;
+    in-out property <bool> stream-mode: false;
+
+    // Selective Disk Cleanup state
+    in-out property <bool> cleanup-open: false;
+    in-out property <bool> cleanup-busy: false;
+    in-out property <bool> clean-logs: true;
+    in-out property <bool> clean-http: true;
+    in-out property <bool> clean-shaders: true;
+    in-out property <bool> clean-temp: true;
+    in-out property <bool> clean-downloads: false;
+    in-out property <bool> preserve-gbs: true;
+    in-out property <bool> preserve-flags: true;
+    in-out property <string> size-logs: "0 B";
+    in-out property <string> size-http: "0 B";
+    in-out property <string> size-shaders: "0 B";
+    in-out property <string> size-temp: "0 B";
+    in-out property <string> size-downloads: "0 B";
+    in-out property <string> cleanup-status: "";
+
+    // Multi-Bootstrapper Importer state
+    in-out property <bool> first-run-offer: false;
+    in-out property <string> first-run-summary: "";
+    in-out property <bool> importer-expanded: false;
+    in-out property <[ImportSourceItem]> sources;
+    in-out property <int> selected-source-idx: -1;
+    in-out property <string> custom-path: "";
+    in-out property <bool> cat-fast-flags: false;
+    in-out property <bool> cat-mods: false;
+    in-out property <bool> cat-settings-fps: false;
+    in-out property <bool> cat-integrations: false;
+    in-out property <bool> cat-version-profiles: false;
+    in-out property <bool> cat-accounts: false;
+    // 0 = Merge, 1 = Overwrite, 2 = Replace
+    in-out property <int> import-mode: 0;
+    in-out property <bool> import-busy: false;
+    in-out property <string> import-status: "";
+
+    // Updater & Studio status
+    in-out property <string> app-version: "v1.0.0";
+    in-out property <string> update-status: "";
+    in-out property <bool> update-busy: false;
+    in-out property <string> studio-status: "";
+    in-out property <bool> studio-busy: false;
+    in-out property <string> proxy-detected: "Windows 11 WinHTTP auto-detect";
+
+    // FFM Companion Bridge state
+    in-out property <string> ffm-status-badge: "Not Installed (Standalone)";
+    in-out property <string> ffm-status-detail: "Optional — Muttstrap injects FastFlags in memory standalone. Install FFM (~/.FFlagManager) only if you want companion mode.";
+    in-out property <bool> ffm-connected: false;
+    in-out property <bool> ffm-protocol-conflict: false;
+    // FFM is set to open roblox-player: links itself (auto-launch / bootstrapper fix mode)
+    in-out property <bool> ffm-claims-protocol: false;
+    in-out property <bool> ffm-running: false;
+    // FFM found and not yet dealt with: red halo here, red ping on the Settings nav item
+    in-out property <bool> ffm-attention: false;
+
+    callback privacy-mode-toggled(bool);
+    callback stream-mode-toggled(bool);
+    callback check-for-updates();
+    callback launch-studio();
+    callback refresh-ffm-companion();
+    callback import-from-ffm();
+    callback set-link-handler(bool);
+    callback ack-ffm-notice();
+    callback open-versions-manager();
+    callback open-cleanup();
+    callback refresh-cleanup-sizes();
+    callback run-cleanup();
+    callback scan-sources();
+    callback select-source(int);
+    callback load-custom-path(string);
+    callback run-import();
+    callback accept-first-run();
+    callback dismiss-first-run();
+}
+
+component OutlineButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: #3c3c42;
+    background: !root.enabled ? #222224 : (ta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+    opacity: root.enabled ? 1 : 0.55;
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: #ececec;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SetRow inherits Card {
+    in property <string> title;
+    in property <string> description;
+    // plain-words explanation shown by the "?" next to the title ("" = no bubble)
+    in property <string> help: "";
+    height: 57px;
+    border-radius: 5px;
+    title-t := Text {
+        x: 17px;
+        y: 13px;
+        width: min(self.preferred-width, root.width - 200px);
+        text: root.title;
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: 600;
+        overflow: elide;
+    }
+    if root.help != "": HelpTip {
+        x: title-t.x + title-t.width + 7px;
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+        text: root.help;
+    }
+    Text {
+        x: 17px;
+        y: 30px;
+        width: root.width - 170px;
+        text: root.description;
+        // stop before the controls so narrow windows don't run text under them
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 10px;
+    }
+    ctl := HorizontalLayout {
+        x: 0px;
+        width: root.width - 17px;
+        height: self.preferred-height;
+        y: Math.round((root.height - self.height) / 2px) * 1px;
+        alignment: end;
+        @children
+    }
+}
+
+component SmallCheck inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> meta: "";
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    spacing: 8px;
+    alignment: start;
+    height: 22px;
+    opacity: root.enabled ? 1 : 0.45;
+    Rectangle {
+        y: 4px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked ? #7ec7ff : #8a8a92;
+        background: root.checked ? #2a3e66 : #252528;
+        Path {
+            x: 2px;
+            y: 2px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1.2 5.2 L 3.9 7.9 L 8.8 2.2";
+            stroke: #ffffff;
+            stroke-width: 1.4px;
+            visible: root.checked;
+        }
+        TouchArea {
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? pointer : default;
+            clicked => { root.checked = !root.checked; }
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.text;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    if root.meta != "": Text {
+        text: "(" + root.meta + ")";
+        color: Theme.text-muted;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+}
+
+component ModePill inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    height: 28px;
+    width: t.preferred-width + 24px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.active ? Theme.play : #3c3c42;
+    background: root.active ? #24335c : (ta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+    t := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: root.active ? 700 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    // Hooked by final-integrator to attach the Versions Manager panel.
+    callback open-versions-manager();
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-settings-title;
+        subtitle: Tr.hdr-settings-sub;
+    }
+
+    if SettingsBridge.first-run-offer: VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 14px; }
+        Rectangle {
+            border-radius: 6px;
+            background: #232b3d;
+            border-width: 1px;
+            border-color: #4666b0;
+            HorizontalLayout {
+                padding: 14px;
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 3px;
+                    Text {
+                        text: Tr.set-existing-bootstrapper-configuration-detected;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: SettingsBridge.first-run-summary;
+                        color: Theme.text-soft;
+                        font-size: 10.5px;
+                        wrap: word-wrap;
+                    }
+                }
+                LightButton {
+                    height: 30px;
+                    text: Tr.set-review-import;
+                    clicked => { SettingsBridge.accept-first-run(); }
+                }
+                DarkButton {
+                    height: 30px;
+                    text: Tr.set-dismiss;
+                    clicked => { SettingsBridge.dismiss-first-run(); }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 24px; }
+    VerticalLayout {
+        spacing: 8px;
+        SetRow {
+            title: Tr.lbl-launch-via;
+            help: "ON: pressing Play on the Roblox website opens Roblox through Muttstrap, with your flags, mods and macros. OFF: the website opens plain Roblox and none of Muttstrap's settings are used for that launch.";
+            description: Tr.set-website-play-opens-muttstrap-and;
+            Toggle { checked <=> Prefs.protocol-interception; }
+        }
+        SetRow {
+            title: Tr.lbl-channel;
+            help: "Roblox has test versions called channels. Keep this ON so you always get the normal public version. Only turn it off if you are joining a beta channel on purpose.";
+            description: Tr.set-keeps-deployment-channel-on-live;
+            Toggle { checked <=> Prefs.force-live-channel; }
+        }
+        SetRow {
+            title: Tr.lbl-live-injection;
+            help: "On by default. Applies FastFlags directly in RobloxPlayerBeta.exe memory on launch, on game join, and via the watchdog without needing FFM (automatically yields while FFM runs).";
+            description: Tr.set-applies-extra-non-json-fastflags;
+            Toggle { checked <=> Prefs.live-injection; }
+        }
+        if Prefs.live-injection: Card {
+            border-radius: 5px;
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 12px;
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+                    Text { text: Tr.set-live-watchdog-auto-reapply; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked <=> Prefs.live-watchdog; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: Tr.set-interval-s; color: Theme.text-muted; font-size: 10.5px; vertical-alignment: center; }
+                    Rectangle {
+                        width: 44px;
+                        height: 26px;
+                        border-radius: 4px;
+                        background: Theme.search-bg;
+                        border-width: 1px;
+                        border-color: Theme.dark-btn-border;
+                        TextInput {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text <=> Prefs.live-watchdog-interval;
+                            edited => { AutoSave.poke(); }
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: Tr.set-reapply-hotkey-f1-f12-a; color: Theme.text-muted; font-size: 10.5px; vertical-alignment: center; }
+                    Rectangle {
+                        width: 68px;
+                        height: 26px;
+                        border-radius: 4px;
+                        background: Theme.search-bg;
+                        border-width: 1px;
+                        border-color: Theme.dark-btn-border;
+                        TextInput {
+                            x: 6px;
+                            width: parent.width - 12px;
+                            height: parent.height;
+                            text <=> Prefs.live-reapply-hotkey;
+                            edited => { AutoSave.poke(); }
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                        Text {
+                            x: 6px;
+                            height: parent.height;
+                            text: "e.g. F8";
+                            color: Theme.text-dim;
+                            font-size: 10px;
+                            vertical-alignment: center;
+                            visible: Prefs.live-reapply-hotkey == "";
+                        }
+                    }
+                }
+            }
+        }
+        // FFM Companion Bridge card. While FFM was found and the user has not dealt with it yet, the card
+        // gets a soft red halo (and Settings pings red in the nav rail) so it is the first thing seen.
+        Rectangle {
+            border-radius: 9px;
+            border-width: SettingsBridge.ffm-attention ? 2px : 0px;
+            border-color: #f8717180;
+            background: SettingsBridge.ffm-attention ? #ef444414 : transparent;
+            drop-shadow-blur: SettingsBridge.ffm-attention ? 18px : 0px;
+            drop-shadow-color: #ef444440;
+        VerticalLayout {
+            padding: SettingsBridge.ffm-attention ? 5px : 0px;
+        Card {
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+                if SettingsBridge.ffm-attention: Rectangle {
+                    border-radius: 5px;
+                    background: #7f1d1d66;
+                    border-width: 1px;
+                    border-color: #f8717166;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: SettingsBridge.ffm-running ? "FFlag Manager (FFM) is open on this PC - check this first" : "FFlag Manager (FFM) is installed on this PC - check this first";
+                                color: #fecaca;
+                                font-size: 11.5px;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "Both apps can start Roblox for you. Pick which one opens Roblox links with the switch below, then you're done. Leave Companion Coexistence ON so they share flags instead of fighting.";
+                                color: #fca5a5;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            OutlineButton {
+                                width: 70px;
+                                text: "Got it";
+                                clicked => { SettingsBridge.ack-ffm-notice(); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 3px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: Tr.ffm-companion-title;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: badge-txt.preferred-width + 14px;
+                                height: 20px;
+                                border-radius: 4px;
+                                background: SettingsBridge.ffm-connected ? #14532d : #2d2f36;
+                                badge-txt := Text {
+                                    text: SettingsBridge.ffm-status-badge;
+                                    color: SettingsBridge.ffm-connected ? #86efac : Theme.text-soft;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Text {
+                            text: SettingsBridge.ffm-status-detail;
+                            color: Theme.text-muted;
+                            font-size: 10.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+                    OutlineButton {
+                        width: 82px;
+                        text: Tr.c-refresh;
+                        clicked => { SettingsBridge.refresh-ffm-companion(); }
+                    }
+                    OutlineButton {
+                        width: 112px;
+                        text: Tr.set-import-ffm;
+                        clicked => { SettingsBridge.import-from-ffm(); }
+                    }
+                }
+                // who opens roblox-player: links (website Play buttons): an on/off switch, applied at once
+                if SettingsBridge.ffm-claims-protocol || SettingsBridge.ffm-protocol-conflict: Rectangle {
+                    border-radius: 5px;
+                    background: SettingsBridge.ffm-protocol-conflict ? #422006 : #ffffff08;
+                    border-width: 1px;
+                    border-color: SettingsBridge.ffm-protocol-conflict ? #d97706 : #ffffff1a;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                Text {
+                                    text: "Muttstrap opens Roblox links";
+                                    color: Theme.text;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                HelpTip {
+                                    text: "When you press Play on the Roblox website, Windows asks one app to start Roblox. ON: Muttstrap starts it (with your Muttstrap flags, mods and macros). OFF: FFM (or plain Roblox) starts it. Only one app should do this, otherwise they take turns and you never know which settings loaded.";
+                                }
+                            }
+                            Text {
+                                text: SettingsBridge.ffm-protocol-conflict
+                                    ? "Both Muttstrap and FFM want to open roblox-player links. Turn this OFF to let FFM do it, or keep it ON and turn auto-launch off in FFM."
+                                    : (Prefs.protocol-interception ? "ON: website Play buttons start Roblox through Muttstrap." : "OFF: website Play buttons go to FFM / Roblox. Muttstrap still works from its own Play button.");
+                                color: SettingsBridge.ffm-protocol-conflict ? #fde68a : Theme.text-muted;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle {
+                                checked <=> Prefs.protocol-interception;
+                                toggled(on) => { SettingsBridge.set-link-handler(on); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-companion-coexistence; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Keep ON if you also use FFM. Muttstrap then notices FFM, shares flags with it and steps aside where needed, so the two apps never overwrite each other."; } } }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle { checked <=> Prefs.ffm-companion-enabled; }
+                        }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-sync-ffm-presets; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Shows your FFM presets inside Muttstrap's Flag Presets page, so you can use them or copy them into your own."; } } }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle { checked <=> Prefs.ffm-sync-presets; }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 14px;
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-flag-merge-priority; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "When both apps set the same flag: FFM Wins uses FFM's value, Muttstrap Wins uses Muttstrap's, Off ignores FFM's flags completely. Click the button to switch."; } } }
+                        OutlineButton {
+                            width: 132px;
+                            text: Prefs.ffm-merge-mode;
+                            clicked => {
+                                if (Prefs.ffm-merge-mode == "FFM Wins") {
+                                    Prefs.ffm-merge-mode = "Muttstrap Wins";
+                                } else if (Prefs.ffm-merge-mode == "Muttstrap Wins") {
+                                    Prefs.ffm-merge-mode = "Off";
+                                } else {
+                                    Prefs.ffm-merge-mode = "FFM Wins";
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-force-muttstrap-live-engine; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Advanced, off by default. While FFM is running, Muttstrap normally leaves its live features to FFM. Turn on only if you want Muttstrap to keep doing them itself."; } } }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle { checked <=> Prefs.ffm-force-live; }
+                        }
+                    }
+                }
+            }
+        }
+        }
+        }
+        SetRow {
+            title: "Lower priority when alt-tabbed";
+            help: "When you click away from Roblox, Windows gives it less CPU time (lower priority and power-saving mode) so your other apps stay fast. It does not change Roblox's FPS cap. Full priority comes back the moment you click into the game.";
+            description: "While Roblox isn't the active window it gets lower CPU priority, so your other apps stay fast.";
+            Toggle { checked <=> Prefs.bg-fps-limiter; }
+        }
+        SetRow {
+            title: Tr.lbl-multi-roblox;
+            help: "Lets you run more than one Roblox window at once (for example two accounts). With it OFF, starting Roblox again closes the one already open.";
+            description: Tr.set-run-several-roblox-clients-at;
+            Toggle { checked <=> Prefs.multi-instance; }
+        }
+        SetRow {
+            title: Tr.lbl-confirm-launches;
+            help: "Asks 'are you sure?' before a new launch closes the Roblox you already have open, so you don't lose your game by accident.";
+            description: Tr.set-confirm-launches-desc;
+            Toggle { checked <=> Prefs.confirm-launches; }
+        }
+        SetRow {
+            title: Tr.lbl-background-updates;
+            help: "Starts the Roblox you already have right away and downloads Roblox updates quietly for next time. Faster joins, but needs about 5 GB of free disk space.";
+            description: Tr.set-background-updates-desc;
+            Toggle { checked <=> Prefs.background-updates; }
+        }
+        SetRow {
+            title: Tr.lbl-tray-icon;
+            help: "Shows a small Muttstrap icon next to the clock. From it you can reopen Muttstrap, copy your server link, rejoin, or close Roblox. It also pops up the server region when you join.";
+            description: Tr.set-keep-a-windows-11-notification;
+            Toggle { checked <=> Prefs.tray-icon-enabled; }
+        }
+        SetRow {
+            title: Tr.lbl-min-to-tray;
+            help: "ON: the X button hides Muttstrap next to the clock instead of closing it, so macros and tray features keep running. Use Quit in the tray menu to really close it.";
+            description: Tr.set-clicking-the-title-bar-x;
+            Toggle { checked <=> Prefs.minimize-to-tray; }
+        }
+        SetRow {
+            title: "After Roblox starts";
+            help: "What Muttstrap does when it starts Roblox for you. Hide, then come back: the window hides and reopens when you close Roblox. Stay open: the window stays. Close Muttstrap: it closes (with the tray icon or a running macro it waits until Roblox closes).";
+            description: "Hide while you play, stay open, or close";
+            ComboFace {
+                width: 190px;
+                value <=> Prefs.after-launch;
+                options: ["Hide, then come back", "Stay open", "Close Muttstrap"];
+            }
+        }
+        SetRow {
+            title: Tr.set-network-proxy-windows-11-winhttp;
+            help: "Shows the internet proxy Windows uses. Muttstrap follows it automatically for downloads. You normally don't need to do anything here.";
+            description: SettingsBridge.proxy-detected;
+            ComboFace {
+                width: 150px;
+                value <=> Prefs.proxy-mode;
+                options: ["System", "Direct", "Manual"];
+            }
+        }
+        if Prefs.proxy-mode == "Manual": Card {
+            height: 48px;
+            border-radius: 5px;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 10px;
+                Text {
+                    text: Tr.set-manual-proxy-url;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    y: 9px;
+                    border-radius: 4px;
+                    background: Theme.input-bg;
+                    border-width: 1px;
+                    border-color: pxi.has-focus ? Theme.play : #3d3d42;
+                    pxi := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        text <=> Prefs.proxy-url;
+                        edited => { AutoSave.poke(); }
+                        color: Theme.text;
+                        font-family: Theme.mono;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        single-line: true;
+                    }
+                    Text {
+                        x: 10px;
+                        height: parent.height;
+                        text: "http://127.0.0.1:8080 or socks5://127.0.0.1:1080";
+                        color: Theme.text-dim;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        visible: Prefs.proxy-url == "";
+                    }
+                }
+            }
+        }
+        SetRow {
+            title: Tr.set-roblox-studio-bootstrapper-isolated;
+            help: "Installs and opens Roblox Studio (the app for making games) in its own folder, so it can't mix with your normal Roblox.";
+            description: SettingsBridge.studio-status != "" ? SettingsBridge.studio-status : Tr.set-installs-launches-windowsstudio64-in-localappdata;
+            OutlineButton {
+                width: 132px;
+                text: SettingsBridge.studio-busy ? Tr.set-launching : Tr.btn-launch-studio;
+                enabled: !SettingsBridge.studio-busy;
+                clicked => { SettingsBridge.launch-studio(); }
+            }
+        }
+        SetRow {
+            title: Tr.set-intercept-roblox-studio-protocol-links;
+            help: "ON: the Edit button on the Roblox website opens Studio through Muttstrap. Leave it off if you open Studio the normal way.";
+            description: Tr.set-opt-in-route-studio-edit;
+            Toggle { checked <=> Prefs.studio-protocol-interception; }
+        }
+        SetRow {
+            title: Tr.lbl-privacy-mode;
+            help: "Empties Roblox's saved cookie file before each launch so it starts fresh. You may have to log in again. Handy on shared PCs.";
+            description: Tr.set-truncate-robloxcookies-dat-to-0;
+            Toggle {
+                checked <=> SettingsBridge.privacy-mode;
+                toggled(v) => { SettingsBridge.privacy-mode-toggled(v); }
+            }
+        }
+        SetRow {
+            title: Tr.lbl-stream-mode;
+            help: "For streamers: hides the game name, server and your account in Discord status, pop-ups and window titles, so viewers can't follow you into servers.";
+            description: Tr.set-hide-place-and-account-details;
+            Toggle {
+                checked <=> SettingsBridge.stream-mode;
+                toggled(v) => { SettingsBridge.stream-mode-toggled(v); }
+            }
+        }
+        SetRow {
+            title: Tr.set-muttstrap-updates + SettingsBridge.app-version + ")";
+            description: SettingsBridge.update-status != "" ? SettingsBridge.update-status : Tr.set-check-github-for-signed-ed25519;
+            OutlineButton {
+                width: 132px;
+                text: SettingsBridge.update-busy ? Tr.c-checking : Tr.lbl-check-updates;
+                enabled: !SettingsBridge.update-busy;
+                clicked => { SettingsBridge.check-for-updates(); }
+            }
+        }
+        SetRow {
+            title: Tr.hdr-versions-title;
+            help: "Advanced: keep several Roblox versions side by side, switch test channels, or pin one version so it doesn't update. Most people never need this.";
+            description: Tr.set-manage-roblox-version-profiles-switch;
+            OutlineButton {
+                width: 120px;
+                text: Tr.lbl-manage-versions;
+                clicked => { root.open-versions-manager(); }
+            }
+        }
+        SetRow {
+            title: Tr.set-clear-roblox-cache;
+            help: "Deletes Roblox's temporary files (logs, caches, downloads) to free space or fix odd glitches. Your settings and flags are kept.";
+            description: Tr.set-selectively-clean-roblox-logs-http;
+            OutlineButton {
+                width: 120px;
+                text: SettingsBridge.cleanup-open ? Tr.set-hide-disk-cleanup : Tr.set-open-disk-cleanup;
+                clicked => {
+                    if SettingsBridge.cleanup-open {
+                        SettingsBridge.cleanup-open = false;
+                    } else {
+                        SettingsBridge.open-cleanup();
+                    }
+                }
+            }
+        }
+    }
+
+    if SettingsBridge.cleanup-open: VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 10px; }
+        Card {
+            border-radius: 6px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: Tr.set-selective-disk-cleanup;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    OutlineButton {
+                        width: 94px;
+                        text: Tr.set-refresh-sizes;
+                        enabled: !SettingsBridge.cleanup-busy;
+                        clicked => { SettingsBridge.refresh-cleanup-sizes(); }
+                    }
+                    OutlineButton {
+                        width: 64px;
+                        text: Tr.btn-close;
+                        clicked => { SettingsBridge.cleanup-open = false; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 24px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        SmallCheck { label: Tr.set-roblox-logs; meta: SettingsBridge.size-logs; checked <=> SettingsBridge.clean-logs; }
+                        SmallCheck { label: Tr.set-http-cache; meta: SettingsBridge.size-http; checked <=> SettingsBridge.clean-http; }
+                        SmallCheck { label: Tr.set-shader-cache; meta: SettingsBridge.size-shaders; checked <=> SettingsBridge.clean-shaders; }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        SmallCheck { label: Tr.set-temp-roblox-folders; meta: SettingsBridge.size-temp; checked <=> SettingsBridge.clean-temp; }
+                        SmallCheck { label: Tr.set-downloads-cache; meta: SettingsBridge.size-downloads; checked <=> SettingsBridge.clean-downloads; }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                HorizontalLayout {
+                    spacing: 20px;
+                    SmallCheck { label: Tr.set-preserve-globalbasicsettings-xml; checked <=> SettingsBridge.preserve-gbs; }
+                    SmallCheck { label: Tr.set-preserve-clientappsettings-json; checked <=> SettingsBridge.preserve-flags; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    LightButton {
+                        height: 30px;
+                        text: SettingsBridge.cleanup-busy ? Tr.set-cleaning : Tr.set-clean-selected;
+                        clicked => {
+                            if !SettingsBridge.cleanup-busy {
+                                SettingsBridge.run-cleanup();
+                            }
+                        }
+                    }
+                    if SettingsBridge.cleanup-status != "": Text {
+                        text: SettingsBridge.cleanup-status;
+                        color: Theme.text-soft;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 16px; }
+    Card {
+        border-radius: 6px;
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: Tr.set-bootstrapper-importer;
+                        color: Theme.text;
+                        font-size: 13px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: Tr.set-auto-detect-or-select-bloxstrap;
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        wrap: word-wrap;
+                    }
+                }
+                OutlineButton {
+                    width: 100px;
+                    text: Tr.set-scan-installed;
+                    enabled: !SettingsBridge.import-busy;
+                    clicked => { SettingsBridge.scan-sources(); }
+                }
+                OutlineButton {
+                    width: 82px;
+                    text: SettingsBridge.importer-expanded ? Tr.set-collapse : Tr.sec-configure;
+                    clicked => { SettingsBridge.importer-expanded = !SettingsBridge.importer-expanded; }
+                }
+            }
+
+            if SettingsBridge.importer-expanded: VerticalLayout {
+                spacing: 10px;
+
+                if SettingsBridge.sources.length == 0: Text {
+                    text: Tr.set-no-external-bootstrapper-configs-auto;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+
+                if SettingsBridge.sources.length > 0: VerticalLayout {
+                    spacing: 6px;
+                    for src[idx] in SettingsBridge.sources: Rectangle {
+                        height: 46px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: idx == SettingsBridge.selected-source-idx ? Theme.play : Theme.card-border;
+                        background: idx == SettingsBridge.selected-source-idx ? #222b44 : (sa.has-hover ? #333338 : #252528);
+                        VerticalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            padding-top: 7px;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: src.label;
+                                    color: Theme.text;
+                                    font-size: 11.5px;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: "[" + src.summary + "]";
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                            Text {
+                                text: src.path-display;
+                                color: Theme.text-dim;
+                                font-size: 9.5px;
+                                overflow: elide;
+                            }
+                        }
+                        sa := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { SettingsBridge.select-source(idx); }
+                        }
+                    }
+                }
+
+                // Custom path loader
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 4px;
+                        background: Theme.input-bg;
+                        border-width: 1px;
+                        border-color: cpi.has-focus ? #6a6a6a : #3d3d42;
+                        cpi := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height;
+                            text <=> SettingsBridge.custom-path;
+                            color: Theme.text;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                        Text {
+                            x: 10px;
+                            height: parent.height;
+                            text: Tr.set-custom-folder-or-json-path;
+                            color: Theme.text-dim;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                            visible: SettingsBridge.custom-path == "";
+                        }
+                    }
+                    OutlineButton {
+                        width: 110px;
+                        height: 32px;
+                        text: Tr.set-load-custom-path;
+                        enabled: !SettingsBridge.import-busy;
+                        clicked => { SettingsBridge.load-custom-path(SettingsBridge.custom-path); }
+                    }
+                }
+
+                // Category checkboxes
+                Text { text: Tr.set-categories-to-import; color: Theme.text-soft; font-size: 11px; font-weight: 600; }
+                HorizontalLayout {
+                    spacing: 24px;
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        SmallCheck {
+                            label: Tr.set-fastflags-strips-senderrate-fps-flags;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-fast-flags;
+                            checked <=> SettingsBridge.cat-fast-flags;
+                        }
+                        SmallCheck {
+                            label: Tr.set-mods-blocks-clientappsettings-json-exe;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-mods;
+                            checked <=> SettingsBridge.cat-mods;
+                        }
+                        SmallCheck {
+                            label: Tr.set-settings-fps;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-settings-fps;
+                            checked <=> SettingsBridge.cat-settings-fps;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        SmallCheck {
+                            label: Tr.nav-integrations;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-integrations;
+                            checked <=> SettingsBridge.cat-integrations;
+                        }
+                        SmallCheck {
+                            label: Tr.set-version-profiles;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-version-profiles;
+                            checked <=> SettingsBridge.cat-version-profiles;
+                        }
+                        SmallCheck {
+                            label: Tr.set-accounts-opt-in-dpapi-re;
+                            enabled: SettingsBridge.selected-source-idx >= 0 && SettingsBridge.sources[SettingsBridge.selected-source-idx].avail-accounts;
+                            checked <=> SettingsBridge.cat-accounts;
+                        }
+                    }
+                }
+
+                // Import mode
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: Tr.set-import-mode;
+                        color: Theme.text-soft;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    ModePill { text: Tr.set-merge; active: SettingsBridge.import-mode == 0; clicked => { SettingsBridge.import-mode = 0; } }
+                    ModePill { text: Tr.set-overwrite; active: SettingsBridge.import-mode == 1; clicked => { SettingsBridge.import-mode = 1; } }
+                    ModePill { text: Tr.set-replace; active: SettingsBridge.import-mode == 2; clicked => { SettingsBridge.import-mode = 2; } }
+                    Text {
+                        text: SettingsBridge.import-mode == 0
+                            ? Tr.set-keep-existing-muttstrap-values-on
+                            : SettingsBridge.import-mode == 1
+                                ? Tr.set-imported-values-win-on-conflict
+                                : Tr.set-creates-importbackup-snapshot-first-then;
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    LightButton {
+                        height: 32px;
+                        text: SettingsBridge.import-busy ? Tr.set-importing : Tr.set-import-selected;
+                        clicked => {
+                            if !SettingsBridge.import-busy {
+                                SettingsBridge.run-import();
+                            }
+                        }
+                    }
+                    if SettingsBridge.import-status != "": Text {
+                        text: SettingsBridge.import-status;
+                        color: Theme.text-soft;
+                        font-size: 10.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}

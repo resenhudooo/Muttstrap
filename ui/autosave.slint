@@ -1,0 +1,5 @@
+// Auto-save: every settings control calls AutoSave.poke() when the user changes it. Rust (main.rs) waits
+// for a short quiet moment after the last poke, then runs the same Save as the footer button.
+export global AutoSave {
+    callback poke();
+}

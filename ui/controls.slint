@@ -1,0 +1,288 @@
+// Shared atomic UI controls.
+import { Theme } from "theme.slint";
+
+// Segoe MDL2 Assets glyph. A thin same-colour stroke reproduces the heavier Skia "embolden" look.
+export component Glyph inherits Text {
+    font-family: Theme.icon-font;
+    font-size: 16px;
+    color: Theme.text;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+    stroke: self.color;
+    stroke-width: 0.45px;
+    stroke-style: center;
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+}
+
+export component CardTitle inherits Text {
+    color: Theme.text;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+export component PageHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 0px;
+    alignment: start;
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 600;
+    }
+    Rectangle { height: 4px; }
+    Text {
+        text: root.subtitle;
+        color: Theme.text-muted;
+        font-size: 12px;
+    }
+    Rectangle { height: 10px; }
+    Rectangle {
+        height: 1px;
+        background: Theme.divider;
+    }
+}
+
+// 30x30 dark square button (card corner actions). Masterstrap draws these glyphs with Segoe UI Symbol.
+export component SquareButton inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 13px;
+    in property <length> letter-spacing: 0px;
+    in property <length> text-dy: 0px;
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: 5px;
+    background: ta.pressed ? Theme.chrome-press : (ta.has-hover ? Theme.btn-dark-hover : Theme.btn-dark);
+    Text {
+        y: root.text-dy;
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: Theme.text;
+        font-family: "Segoe UI Symbol";
+        font-size: root.font-size;
+        font-weight: 700;
+        letter-spacing: root.letter-spacing;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    height: 42px;
+    border-radius: 4px;
+    background: Theme.input-bg;
+    ti := TextInput {
+        x: 20px;
+        width: root.width - 40px;
+        height: root.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        single-line: true;
+    }
+    Text {
+        x: 20px;
+        height: root.height;
+        text: root.placeholder;
+        color: Theme.text-dim;
+        font-size: 14px;
+        vertical-alignment: center;
+        visible: root.text == "";
+    }
+}
+
+// Static-look combobox face (popup comes with the page wiring pass)
+export component DropDown inherits Rectangle {
+    in property <string> value;
+    width: 128px;
+    height: 28px;
+    border-radius: 4px;
+    background: ta.has-hover ? #4e4e4e : Theme.dropdown;
+    Text {
+        x: 11px;
+        height: root.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.width - 22px;
+        height: root.height;
+        text: "▼";
+        color: Theme.text-muted;
+        font-size: 9px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { }
+}
+
+export component LightButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 34px;
+    border-radius: 6px;
+    background: ta.pressed ? Theme.light-btn-press : (ta.has-hover ? Theme.light-btn-hover : Theme.light-btn);
+    animate background { duration: 110ms; }
+    HorizontalLayout {
+        padding-left: 19px;
+        padding-right: 19px;
+        Text {
+            text: root.text;
+            color: Theme.light-btn-text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DarkButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: Theme.dark-btn-border;
+    background: ta.pressed ? Theme.dark-btn : (ta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+    animate background { duration: 110ms; }
+    HorizontalLayout {
+        padding-left: 17px;
+        padding-right: 17px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// "?" bubble next to a setting: click it to read what the setting does in plain words.
+// Clicking anywhere closes it. Keep `text` short, friendly and free of jargon.
+export component HelpTip inherits Rectangle {
+    in property <string> text;
+    in property <length> tip-width: 300px;
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: ta.has-hover ? #9db6ff : #6a6a72;
+    background: ta.has-hover ? #7fa2ff2e : #ffffff08;
+    animate background, border-color { duration: 110ms; }
+    Text {
+        width: root.width;
+        height: root.height;
+        text: "?";
+        color: ta.has-hover ? #ffffff : #b8b8c0;
+        font-size: 10px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 22px;
+        y: -8px;
+        width: root.tip-width;
+        height: body.preferred-height;
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #7fa2ff66;
+            background: #1d2130f7;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000099;
+        }
+        body := VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "?"; color: #9db6ff; font-size: 11px; font-weight: 800; }
+                Text { text: "What does this do?"; color: #9db6ff; font-size: 10.5px; font-weight: 700; }
+            }
+            Text {
+                text: root.text;
+                color: #e8eaf0;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+// Amber "LIVE ONLY" pill: the option writes a flag Roblox ignores in its settings file, so it only works with
+// Live FastFlag Injection on. Click it for the explanation.
+export component LiveBadge inherits Rectangle {
+    width: lb.preferred-width + 14px;
+    height: 16px;
+    border-radius: 8px;
+    background: lt.has-hover ? #f59e0b40 : #f59e0b26;
+    border-width: 1px;
+    border-color: #f59e0b88;
+    lb := Text {
+        width: parent.width;
+        height: parent.height;
+        text: "LIVE ONLY";
+        color: #fcd34d;
+        font-size: 8.5px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    lt := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { tip.show(); }
+    }
+    tip := PopupWindow {
+        x: 0px;
+        y: root.height + 4px;
+        width: 300px;
+        height: tb.preferred-height;
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #f59e0b66;
+            background: #2a2116f7;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000099;
+        }
+        tb := VerticalLayout {
+            padding: 12px;
+            Text {
+                text: "Roblox no longer reads this setting from its settings file, so on its own this option does nothing. It only takes effect when Live FastFlag Injection is switched on in Settings.";
+                color: #fde68a;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

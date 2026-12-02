@@ -1,0 +1,65 @@
+// Footer band (46px): status cluster left, primary actions right. Drag region like the title bar.
+import { Theme } from "theme.slint";
+import { Tr } from "i18n.slint";
+import { LightButton, DarkButton } from "controls.slint";
+
+export component FooterBar inherits Rectangle {
+    in property <int> flag-count;
+    in property <string> status: "Ready";
+    in property <bool> error;  // red status dot
+    callback save-and-launch();
+    callback save();
+    callback close-app();
+
+    height: Theme.footer-h;
+
+    WindowMoveArea {
+        width: root.width;
+        height: root.height;
+    }
+
+    Rectangle {
+        x: 18px;
+        y: 18px;
+        width: 10px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.error ? Theme.danger : Theme.success;
+    }
+    Text {
+        x: 36px;
+        y: 7px;
+        text: root.status;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    Text {
+        x: 36px;
+        y: 25px;
+        text: root.flag-count == 1 ? Tr.ftr-one-flag : root.flag-count + Tr.ftr-flags;
+        color: Theme.text-muted;
+        font-size: 10px;
+    }
+
+    HorizontalLayout {
+        x: 0px;
+        y: 6px;
+        width: root.width - 18px;
+        height: 34px;
+        spacing: 8px;
+        alignment: end;
+        LightButton {
+            text: Tr.btn-save-and-launch;
+            clicked => { root.save-and-launch(); }
+        }
+        LightButton {
+            text: Tr.btn-save;
+            clicked => { root.save(); }
+        }
+        DarkButton {
+            text: Tr.btn-close;
+            clicked => { root.close-app(); }
+        }
+    }
+}

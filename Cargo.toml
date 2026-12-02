@@ -1,0 +1,86 @@
+[package]
+name = "muttstrap"
+version = "1.0.0"
+edition = "2021"
+build = "build.rs"
+license = "MIT"
+description = "Muttstrap - Roblox bootstrapper and FastFlag manager for Windows"
+repository = "https://github.com/4anti/Muttstrap"
+homepage = "https://github.com/4anti/Muttstrap"
+
+[dependencies]
+slint = { version = "1.18", features = ["unstable-fontique-011"] }
+# already in slint's tree; decodes PNG/JPEG/WebP thumbnails and writes dev snapshots
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# already in serde_json's tree; derive gives typed config/API structs
+serde = { version = "1", features = ["derive"] }
+# already in slint's tree; preserve_order keeps settings.json key order on rewrite
+serde_json = { version = "1", features = ["preserve_order"] }
+# already in slint's tree (resvg); byte ranges let global_settings.rs edit Roblox's XML in place
+roxmltree = "0.21"
+# blocking HTTPS (rustls) for version checks, package downloads and Roblox API calls; no async runtime
+ureq = { version = "2", features = ["brotli", "proxy-from-env", "json"] }
+# Roblox packages are deflate zips
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# Roblox package manifests name every package by its MD5
+md-5 = "0.10"
+# verified updater + asset checksums
+sha2 = "0.10"
+# DPAPI account blobs and signature encoding
+base64 = "0.22"
+# FFM "base64" preset exports are zlib-compressed (already built as a zip dependency)
+flate2 = "1"
+# Ed25519 release signature verification
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+# Windows-specific APIs isolated under src/win/
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Networking_WinHttp",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# COM interfaces for in-app video (Media Foundation decode + waveOut audio); MF itself is loaded at runtime
+windows = { version = "0.62", features = [
+    "Win32_Media_Audio",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
+
+[dev-dependencies]
+# headless Slint platform so UI<->settings wiring can be unit-tested
+i-slint-backend-testing = "=1.18.1"
+
+[build-dependencies]
+slint-build = "1.16"
+
+[profile.dev]
+opt-level = 0
+
+[profile.dev.package."*"]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

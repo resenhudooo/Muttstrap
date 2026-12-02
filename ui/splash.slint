@@ -1,0 +1,311 @@
+// Bootstrapper Splash / Launch Progress Window. Built-in styles (Fluent Dark/Light, Classic, Minimal)
+// and the user's Custom theme all render through SplashCard, which the Appearance page reuses as
+// its live preview, so what you design there is exactly what launches.
+import { Theme } from "theme.slint";
+
+export struct SplashTheme {
+    background: color,
+    surface: color,
+    text: color,
+    muted: color,
+    border: color,
+    track: color,
+    accent: color,
+    radius: length,
+}
+
+export global SplashLook {
+    // `surface`/`text`/`accent`/`square` only matter for the "Custom" style
+    public pure function theme(style: string, surface: color, text: color, accent: color, square: bool) -> SplashTheme {
+        if style == "Fluent Light" {
+            return { background: #f4f6f9, surface: #ffffff, text: #111827, muted: #4b5563, border: #d1d5db, track: #e5e7eb, accent: Theme.play, radius: 10px };
+        }
+        if style == "Classic" {
+            return { background: #1f2229, surface: #262a33, text: Theme.text, muted: Theme.text-muted, border: Theme.card-border, track: #2d2d34, accent: #00a2ff, radius: 4px };
+        }
+        if style == "Custom" {
+            return {
+                background: surface,
+                surface: surface,
+                text: text,
+                muted: text.with-alpha(0.65),
+                border: text.with-alpha(0.16),
+                track: text.with-alpha(0.12),
+                accent: accent,
+                radius: square ? 2px : 10px,
+            };
+        }
+        return { background: Theme.bg-base, surface: Theme.card, text: Theme.text, muted: Theme.text-muted, border: Theme.card-border, track: #2d2d34, accent: Theme.play, radius: 10px };
+    }
+}
+
+export component SplashCard inherits Rectangle {
+    in property <SplashTheme> look;
+    in property <string> style-name: "Fluent Dark";
+    in property <string> icon-choice: "Muttstrap";   // Muttstrap | Emblem | None | Custom
+    in property <image> custom-icon;
+    in property <string> heading: "Muttstrap";
+    in property <string> subtitle;
+    in property <string> cancel-label: "Cancel";
+    in property <string> status-text;
+    in property <string> detail-text;
+    in property <float> progress;
+    in property <bool> indeterminate: true;
+    in property <bool> has-error;
+    in property <bool> can-cancel: true;
+    in-out property <bool> cancelling;
+    callback cancel-clicked();
+
+    property <bool> show-icon: root.style-name != "Minimal" && root.icon-choice != "None";
+    property <image> icon-image: root.icon-choice == "Emblem"
+        ? @image-url("../assets/discord/roblox.png")
+        : (root.icon-choice == "Custom" ? root.custom-icon : @image-url("../assets/muttstrap_icon.png"));
+    property <color> accent-col: root.has-error ? Theme.danger : root.look.accent;
+    property <float> frac: max(0.0, min(1.0, root.progress));
+    // true in the real launch window: Windows rounds and borders the window itself (DWM), so the card
+    // draws no corners of its own (they left square window corners showing around it)
+    in property <bool> in-window: false;
+
+    background: root.in-window ? root.look.surface : root.look.background;
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: root.in-window ? 0px : root.look.radius;
+        border-width: root.in-window ? 0px : 1px;
+        border-color: root.look.border;
+        background: root.look.surface;
+        clip: true;
+
+        // soft accent glow in the top-left corner behind the icon
+        Rectangle {
+            x: -70px;
+            y: -80px;
+            width: 240px;
+            height: 200px;
+            background: @radial-gradient(circle, root.accent-col.with-alpha(0.16) 0%, transparent 70%);
+        }
+
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: 22px;
+            padding-bottom: 18px;
+            spacing: 0px;
+
+            // header: icon tile + title on the left, big percentage on the right
+            HorizontalLayout {
+                spacing: 14px;
+                if root.show-icon: Rectangle {
+                    width: 46px;
+                    height: 46px;
+                    border-radius: 12px;
+                    background: root.accent-col.with-alpha(0.12);
+                    border-width: 1px;
+                    border-color: root.accent-col.with-alpha(0.35);
+                    Image {
+                        x: 8px;
+                        y: 8px;
+                        width: 30px;
+                        height: 30px;
+                        source: root.icon-image;
+                        image-fit: contain;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.heading;
+                        color: root.look.text;
+                        font-size: 16px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.subtitle;
+                        color: root.look.muted;
+                        font-size: 11px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.indeterminate ? "" : Math.round(root.frac * 100) + "%";
+                        color: root.accent-col;
+                        font-size: 20px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                    }
+                }
+            }
+
+            Rectangle { height: 20px; }
+
+            Text {
+                text: root.status-text;
+                color: root.has-error ? Theme.danger : root.look.text;
+                font-size: 12.5px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Rectangle { height: 9px; }
+
+            // progress track: smooth fill when the size is known, a sliding glow while waiting
+            Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: root.look.track;
+                clip: true;
+                if !root.indeterminate: Rectangle {
+                    x: 0px;
+                    width: parent.width * root.frac;
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: @linear-gradient(90deg, root.accent-col.with-alpha(0.75) 0%, root.accent-col 100%);
+                    animate width { duration: 220ms; easing: ease-out; }
+                }
+                if root.indeterminate: Rectangle {
+                    // animation-tick only runs (and repaints) while the bar is indeterminate
+                    property <float> phase: Math.mod(animation-tick() / 1ms, 1400) / 1400;
+                    width: parent.width * 0.32;
+                    x: (parent.width + self.width) * self.phase - self.width;
+                    height: parent.height;
+                    border-radius: 3px;
+                    background: @linear-gradient(90deg, root.accent-col.with-alpha(0) 0%, root.accent-col 50%, root.accent-col.with-alpha(0) 100%);
+                }
+            }
+            Rectangle { height: 7px; }
+            // always reserves its line so the layout never jumps when details appear
+            Text {
+                text: root.detail-text != "" ? root.detail-text : " ";
+                color: root.look.muted;
+                font-size: 10.5px;
+                overflow: elide;
+            }
+
+            Rectangle { vertical-stretch: 1; min-height: 10px; }
+
+            // footer: tagline on the left, Cancel on the right
+            HorizontalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 7px;
+                    alignment: start;
+                    // only says something when it matters (no filler tagline)
+                    if root.has-error: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 6px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: root.accent-col;
+                        }
+                    }
+                    if root.has-error: Text {
+                        text: "Something went wrong";
+                        color: root.look.muted;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+                if root.can-cancel: Rectangle {
+                    property <bool> hot: cancel-ta.has-hover && !root.cancelling;
+                    width: 88px;
+                    height: 30px;
+                    border-radius: 7px;
+                    border-width: 1px;
+                    border-color: self.hot ? Theme.danger.with-alpha(0.7) : root.look.border;
+                    background: self.hot ? Theme.danger.with-alpha(0.16) : root.look.text.with-alpha(0.06);
+                    opacity: root.cancelling ? 0.55 : 1.0;
+                    animate background, border-color { duration: 120ms; }
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.cancelling ? "Stopping…" : root.cancel-label;
+                        color: parent.hot ? #ffd4d4 : root.look.text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    cancel-ta := TouchArea {
+                        enabled: !root.cancelling;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.cancelling = true;
+                            root.cancel-clicked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component SplashWindow inherits Window {
+    title: root.heading;
+    no-frame: true;
+    always-on-top: true;
+    preferred-width: 440px;
+    preferred-height: 220px;
+    min-width: 440px;
+    max-width: 440px;
+    min-height: 220px;
+    max-height: 220px;
+
+    in-out property <string> style-name: "Fluent Dark";
+    in-out property <string> icon-choice: "Muttstrap";
+    in-out property <image> custom-icon;
+    in-out property <color> custom-surface: #1e1f26;
+    in-out property <color> custom-text: #f2f2f5;
+    in-out property <color> custom-accent: #ff2d95;
+    in-out property <bool> custom-square: false;
+    in-out property <string> heading: "Muttstrap";
+    in-out property <string> subtitle: "Preparing Roblox...";
+    in-out property <string> cancel-label: "Cancel";
+    in-out property <string> status-text: "Checking Roblox...";
+    in-out property <string> detail-text: "";
+    in-out property <float> progress: 0.0;
+    in-out property <bool> indeterminate: true;
+    in-out property <bool> has-error: false;
+    in-out property <bool> cancelling: false;
+    in-out property <bool> can-cancel: true; // false for jobs that cannot stop midway (Studio launch)
+
+    callback cancel-clicked();
+
+    property <SplashTheme> look: SplashLook.theme(root.style-name, root.custom-surface, root.custom-text, root.custom-accent, root.custom-square);
+    icon: root.icon-choice == "Emblem"
+        ? @image-url("../assets/discord/roblox.png")
+        : (root.icon-choice == "Custom" ? root.custom-icon : @image-url("../assets/muttstrap_icon.png"));
+    background: root.look.surface;
+
+    // drags the frameless window from anywhere above the footer (the card's Cancel sits on top of it)
+    WindowMoveArea {
+        width: parent.width;
+        height: parent.height - 56px;
+    }
+    SplashCard {
+        width: parent.width;
+        height: parent.height;
+        in-window: true;
+        look: root.look;
+        style-name: root.style-name;
+        icon-choice: root.icon-choice;
+        custom-icon: root.custom-icon;
+        heading: root.heading;
+        subtitle: root.subtitle;
+        cancel-label: root.cancel-label;
+        status-text: root.status-text;
+        detail-text: root.detail-text;
+        progress: root.progress;
+        indeterminate: root.indeterminate;
+        has-error: root.has-error;
+        can-cancel: root.can-cancel;
+        cancelling <=> root.cancelling;
+        cancel-clicked => { root.cancel-clicked(); }
+    }
+}

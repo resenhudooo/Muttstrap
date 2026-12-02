@@ -1,0 +1,1449 @@
+// Home page — live Accounts, Friends, Join Game + Sub Places, Continue Playing,
+// Cross-Device Login modal, and on-demand Server Browser.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { SettingsBridge } from "settings.slint";
+import { Card, CardTitle, PageHeader, SquareButton, LightButton, DarkButton } from "../controls.slint";
+import { IconPerson, IconThumbUp, IconEarth, IconPlay } from "../icons.slint";
+
+export struct HomeAccountItem {
+    id: string,
+    name: string,
+    display: string,
+    selected: bool,
+    version-profile-id: string,
+    note: string,
+}
+
+export struct HomeFriendItem {
+    id: string,
+    name: string,
+    subtitle: string,
+    presence-color: color,
+    in-game: bool,
+    place-id: string,
+    game-id: string,
+    avatar: image,
+    has-avatar: bool,
+}
+
+export struct HomeSubPlace {
+    place-id: string,
+    name: string,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct HomeGameTile {
+    place-id: string,
+    name: string,
+    icon: image,
+    has-icon: bool,
+    asset-index: int,
+}
+
+// One "Recent servers" row (read from Roblox's own logs by src/recent_servers.rs).
+export struct HomeRecentServer {
+    place-id: string,
+    universe-id: string,
+    job-id: string,
+    game: string,
+    place: string,
+    when: string,
+    played: string,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct HomeServerItem {
+    id: string,
+    players-text: string,
+    ping-text: string,
+    fps-text: string,
+    region: string,
+    locating: bool,
+}
+
+export global HomeState {
+    // --- AccountsCard ---
+    in-out property <bool> has-account: false;
+    in-out property <string> account-display: "Player";
+    in-out property <string> account-handle: "@not_signed_in";
+    in-out property <image> account-avatar;
+    in-out property <bool> account-has-avatar: false;
+    in-out property <string> account-friends: "0";
+    in-out property <string> account-followers: "0";
+    in-out property <string> account-following: "0";
+    in-out property <string> account-joined: "—";
+    in-out property <bool> accounts-unreadable: false;
+    in-out property <[HomeAccountItem]> accounts;
+    in-out property <string> account-action-status;
+
+    // --- FriendsCard ---
+    in-out property <[HomeFriendItem]> friends;
+    in-out property <string> friends-status;
+
+    // --- JoinGameCard + Sub Places ---
+    in-out property <string> game-id: "10449761463";
+    in-out property <string> server-id: "";
+    in-out property <string> resolved-place-id: "10449761463";
+    // place Join Game opens with (Settings "homeDefaultGame"; The Strongest Battlegrounds until changed)
+    in-out property <string> default-game: "10449761463";
+    callback set-default-game();
+    in-out property <string> game-title: "[TITLE UNAVAILABLE]";
+    in-out property <string> game-creator: "By [UNKNOWN]";
+    in-out property <string> game-playing: "0";
+    in-out property <string> game-likes: "0";
+    in-out property <image> game-icon;
+    in-out property <bool> game-has-icon: false;
+    in-out property <string> server-status: "";
+    in-out property <bool> server-status-error: false;
+    in-out property <bool> server-searching: false;
+    // "Find lowest ping" running (separate from server-searching, which Play / friend joins also use)
+    in-out property <bool> ping-searching: false;
+    // "Find best server" live progress (0..1), what it is doing, time left
+    in-out property <float> search-progress: 0.0;
+    in-out property <string> search-detail: "";
+    in-out property <string> search-eta: "";
+    in-out property <[HomeSubPlace]> sub-places;
+
+    // --- Recent servers ---
+    in-out property <[HomeRecentServer]> recent-servers;
+    in-out property <bool> recent-loading;
+    callback refresh-recent();
+    callback copy-recent-id(string);
+
+    // --- GamesCard (Continue Playing + Filters) ---
+    in-out property <string> region-pref: "Auto (Best)";
+    in-out property <string> server-size-pref: "Large Server";
+    in-out property <[HomeGameTile]> game-tiles;
+
+    // --- Modal dialogs ("", "accounts", "login", "servers") ---
+    in-out property <string> dialog: "";
+    in-out property <string> confirm-remove-id: "";
+
+    // --- Cross-Device Login modal ---
+    in-out property <string> login-code: "";
+    in-out property <string> login-status: "";
+    in-out property <bool> login-error: false;
+    in-out property <bool> login-busy: false;
+
+    // --- Server Browser modal ---
+    in-out property <[HomeServerItem]> servers;
+    in-out property <string> servers-status: "";
+    in-out property <bool> servers-has-more: false;
+    in-out property <bool> servers-loading: false;
+
+    // --- Callbacks (all wired in src/roblox_api.rs) ---
+    callback refresh-account();
+    callback refresh-friends();
+    callback click-friend(int);
+    callback game-query-edited(string);
+    callback resolve-game(string);
+    callback play-game();
+    callback find-best-server();
+    callback play-sub-place(string);
+    callback select-game-tile(string);
+    callback play-game-tile(string);
+    callback refresh-games();
+    callback region-changed(string);
+    callback server-size-changed(string);
+
+    callback open-accounts-dialog();
+    callback close-dialog();
+    callback select-account(string);
+    callback remove-account(string);
+    callback launch-account-home(string);
+    callback update-account-profile(string, string);
+    callback bulk-launch-all();
+    callback reset-unreadable-accounts();
+    callback start-device-login();
+    callback cancel-device-login();
+    callback open-cross-device-url();
+
+    callback open-server-browser();
+    callback load-more-servers();
+    callback locate-server(int);
+    callback pick-server(string);
+}
+
+component HomeTextField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited(string);
+    callback accepted();
+    height: 42px;
+    border-radius: 4px;
+    background: Theme.input-bg;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.play : transparent;
+    ti := TextInput {
+        x: 16px;
+        width: root.width - 32px;
+        height: root.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+    Text {
+        x: 16px;
+        height: root.height;
+        text: root.placeholder;
+        color: Theme.text-dim;
+        font-size: 14px;
+        vertical-alignment: center;
+        visible: root.text == "";
+    }
+}
+
+component HomeDropDown inherits Rectangle {
+    in-out property <string> value;
+    in property <[string]> options;
+    callback selected(string);
+    width: 136px;
+    height: 28px;
+    border-radius: 4px;
+    background: ta.has-hover ? #4e4e4e : Theme.dropdown;
+    Text {
+        x: 11px;
+        width: root.width - 32px;
+        height: root.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.width - 20px;
+        height: root.height;
+        text: "▼";
+        color: Theme.text-muted;
+        font-size: 9px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if root.options.length > 0 { popup.show(); }
+        }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: root.options.length * 28px + 8px;
+        Rectangle {
+            background: Theme.combo-popup;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            VerticalLayout {
+                padding: 4px;
+                for opt in root.options: Rectangle {
+                    height: 28px;
+                    border-radius: 3px;
+                    background: ia.has-hover ? #565656 : (opt == root.value ? #ffffff14 : transparent);
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        text: opt;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    ia := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.value = opt;
+                            root.selected(opt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Avatar inherits Rectangle {
+    in property <length> size: 56px;
+    in property <bool> show-presence: false;
+    in property <color> presence: #6b6b70;
+    in property <image> avatar-image;
+    in property <bool> has-avatar: false;
+    width: root.size;
+    height: root.size;
+    Rectangle {
+        width: root.size;
+        height: root.size;
+        border-radius: root.size / 2;
+        background: #3c3c40;
+        clip: true;
+        if root.has-avatar: Image {
+            width: root.size;
+            height: root.size;
+            source: root.avatar-image;
+            image-fit: cover;
+        }
+        if !root.has-avatar: IconPerson {
+            x: (root.size - self.width) / 2;
+            y: root.size * 0.22;
+            width: root.size * 0.64;
+            height: root.size * 0.64;
+            color: #8c8c92;
+        }
+    }
+    if root.show-presence: Rectangle {
+        x: root.size - 12px;
+        y: root.size - 12px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.presence;
+        border-width: 2px;
+        border-color: #2a2a2a;
+    }
+}
+
+component Stat inherits VerticalLayout {
+    in property <string> value;
+    in property <string> label;
+    padding-top: 2px;
+    spacing: 3px;
+    alignment: start;
+    Text {
+        text: root.value;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-size: 11px;
+        horizontal-alignment: center;
+    }
+}
+
+component AccountsCard inherits Card {
+    height: 126px;
+    CardTitle { x: 19px; y: 19px; text: Tr.sec-accounts; }
+    SquareButton {
+        x: root.width - 79px;
+        y: 8px;
+        text: "↻";
+        text-dy: -2px;
+        clicked => { HomeState.refresh-account(); }
+    }
+    SquareButton {
+        x: root.width - 43px;
+        y: 8px;
+        text: "···";
+        font-size: 14px;
+        letter-spacing: 1px;
+        clicked => { HomeState.open-accounts-dialog(); }
+    }
+    Avatar {
+        x: 19px;
+        y: 52px;
+        size: 56px;
+        avatar-image: HomeState.account-avatar;
+        has-avatar: HomeState.account-has-avatar;
+    }
+    HorizontalLayout {
+        x: 90px;
+        y: 59px;
+        spacing: 24px;
+        alignment: start;
+        VerticalLayout {
+            spacing: 3px;
+            alignment: start;
+            Text { text: HomeState.account-display; color: Theme.text; font-size: 15px; font-weight: 700; }
+            Text { text: HomeState.account-handle; color: Theme.text-muted; font-size: 12px; }
+        }
+        Stat { value: HomeState.account-friends; label: Tr.sec-friends; }
+        Stat { value: HomeState.account-followers; label: Tr.home-followers; }
+        Stat { value: HomeState.account-following; label: Tr.home-following; }
+        Stat { value: HomeState.account-joined; label: Tr.home-joined; }
+    }
+    if HomeState.accounts-unreadable: Text {
+        x: 90px;
+        y: 22px;
+        text: Tr.home-accounts-json-unreadable-open-to;
+        color: Theme.danger;
+        font-size: 11px;
+        font-weight: 600;
+    }
+}
+
+component FriendsCard inherits Card {
+    height: 190px;
+    CardTitle { x: 19px; y: 19px; text: Tr.sec-friends; }
+    SquareButton {
+        x: root.width - 43px;
+        y: 8px;
+        text: "↻";
+        text-dy: -2px;
+        clicked => { HomeState.refresh-friends(); }
+    }
+    if HomeState.friends.length == 0: Text {
+        x: 19px;
+        y: 92px;
+        width: root.width - 38px;
+        text: HomeState.friends-status != "" ? HomeState.friends-status : (HomeState.has-account ? Tr.home-no-friends-found : Tr.home-sign-in-via-accounts-to);
+        color: Theme.text-muted;
+        font-size: 12px;
+        horizontal-alignment: center;
+    }
+    if HomeState.friends.length > 0: Flickable {
+        x: 19px;
+        y: 48px;
+        width: root.width - 38px;
+        height: 130px;
+        content-width: friends-row.preferred-width;
+        content-height: 130px;
+        friends-row := HorizontalLayout {
+            spacing: 18px;
+            alignment: start;
+            for f[idx] in HomeState.friends: Rectangle {
+                width: 82px;
+                height: 124px;
+                border-radius: 6px;
+                background: fa.has-hover ? #ffffff10 : transparent;
+                Avatar {
+                    x: 11px;
+                    y: 4px;
+                    size: 60px;
+                    show-presence: true;
+                    presence: f.presence-color;
+                    avatar-image: f.avatar;
+                    has-avatar: f.has-avatar;
+                }
+                Text {
+                    x: 4px;
+                    y: 72px;
+                    width: 74px;
+                    text: f.name;
+                    color: Theme.text;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    x: 4px;
+                    y: 92px;
+                    width: 74px;
+                    text: f.subtitle;
+                    color: f.in-game ? #22c55e : Theme.text-muted;
+                    font-size: 10px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+                fa := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { HomeState.click-friend(idx); }
+                }
+            }
+        }
+    }
+}
+
+component JoinGameCard inherits Card {
+    property <length> mid-x: 231px;
+    // Sub Places needs ~331px; on narrow windows it is hidden so search and buttons keep their room
+    property <bool> show-subs: root.width >= 231px + 360px + 331px;
+    property <length> mid-w: root.show-subs ? root.width - 231px - 331px : max(220px, root.width - 231px - 21px);
+
+    height: 332px;
+    CardTitle { x: 21px; y: 21px; text: Tr.sec-join-game; }
+
+    // left column: selected game
+    Rectangle {
+        x: 21px;
+        y: 57px;
+        width: 180px;
+        height: 180px;
+        border-radius: 8px;
+        clip: true;
+        background: #333333;
+        Image {
+            width: 180px;
+            height: 180px;
+            source: HomeState.game-has-icon ? HomeState.game-icon : @image-url("../../assets/games/thestrongestbattleground.png");
+            image-fit: cover;
+        }
+    }
+    Text {
+        x: 21px;
+        y: 242px;
+        width: 184px;
+        text: HomeState.game-title;
+        color: Theme.text;
+        font-size: 15px;
+        font-weight: 700;
+        overflow: elide;
+    }
+    Text {
+        x: 21px;
+        y: 269px;
+        width: 184px;
+        text: HomeState.game-creator;
+        color: Theme.text-muted;
+        font-size: 12px;
+        overflow: elide;
+    }
+    HorizontalLayout {
+        x: 21px;
+        y: 297px;
+        height: 15px;
+        spacing: 6px;
+        alignment: start;
+        IconPerson { width: 14px; height: 14px; color: Theme.text-soft; }
+        Text { text: HomeState.game-playing; color: Theme.text-soft; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+        Rectangle { width: 14px; }
+        IconThumbUp { width: 14px; height: 14px; color: Theme.text-soft; }
+        Text { text: HomeState.game-likes; color: Theme.text-soft; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+    }
+
+    // middle column: search + join
+    Text { x: root.mid-x; y: 57px; text: Tr.home-game-search; color: Theme.text; font-size: 12px; font-weight: 600; }
+    // makes the game shown now the one Join Game opens with
+    Rectangle {
+        property <bool> is-default: HomeState.resolved-place-id == HomeState.default-game;
+        x: root.mid-x + root.mid-w - self.width;
+        y: 52px;
+        width: def-t.preferred-width + 20px;
+        height: 22px;
+        border-radius: 11px;
+        border-width: 1px;
+        border-color: self.is-default ? #f59e0b66 : #ffffff1f;
+        background: self.is-default ? #f59e0b1a : (def-ta.has-hover ? #ffffff14 : transparent);
+        def-t := Text {
+            text: parent.is-default ? "★ Default game" : "☆ Set as default";
+            color: parent.is-default ? #fcd34d : Theme.text-soft;
+            font-size: 10.5px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        def-ta := TouchArea {
+            mouse-cursor: pointer;
+            enabled: !parent.is-default;
+            clicked => { HomeState.set-default-game(); }
+        }
+    }
+    HomeTextField {
+        x: root.mid-x;
+        y: 81px;
+        width: root.mid-w;
+        text <=> HomeState.game-id;
+        placeholder: Tr.home-place-id-game-link-or;
+        edited(q) => { HomeState.game-query-edited(q); }
+        accepted => { HomeState.resolve-game(HomeState.game-id); }
+    }
+    Text { x: root.mid-x; y: 137px; text: Tr.home-server-instance-id-optional; color: Theme.text; font-size: 12px; font-weight: 600; }
+    HomeTextField {
+        x: root.mid-x;
+        y: 161px;
+        width: root.mid-w;
+        text <=> HomeState.server-id;
+        placeholder: Tr.home-optional-server-jobid;
+        accepted => { HomeState.play-game(); }
+    }
+    Rectangle {
+        x: root.mid-x;
+        y: 225px;
+        width: root.mid-w - 158px;
+        height: 40px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #404040;
+        background: pa.pressed ? Theme.play-press : (pa.has-hover ? Theme.play-hover : Theme.play);
+        animate background { duration: 110ms; }
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: Tr.home-play;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        pa := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { HomeState.play-game(); }
+        }
+    }
+    // finds the server with your lowest real ping (src/lowest_ping.rs)
+    Rectangle {
+        x: root.mid-x + root.mid-w - 150px;
+        y: 225px;
+        width: 150px;
+        height: 40px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #404040;
+        background: ga.pressed ? Theme.chrome-press : (ga.has-hover ? Theme.btn-dark-hover : Theme.btn-dark);
+        opacity: HomeState.ping-searching ? 0.6 : 1.0;
+        IconEarth { x: 11px; y: 10.5px; width: 19px; height: 19px; color: Theme.text; }
+        Text {
+            x: 37px;
+            height: parent.height;
+            text: HomeState.ping-searching ? "Searching..." : "Find lowest ping";
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+        ga := TouchArea {
+            mouse-cursor: pointer;
+            enabled: !HomeState.ping-searching;
+            clicked => { HomeState.find-best-server(); }
+        }
+    }
+    // search progress: what it is doing, a bar, percent and time left
+    if HomeState.ping-searching: Rectangle {
+        x: root.mid-x;
+        y: 272px;
+        width: root.mid-w - 116px;
+        height: 44px;
+        Text {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            text: HomeState.search-detail;
+            color: Theme.text-soft;
+            font-size: 11px;
+            overflow: elide;
+        }
+        Rectangle {
+            x: 0px;
+            y: 24px;
+            width: parent.width - 120px;
+            height: 6px;
+            border-radius: 3px;
+            background: #ffffff14;
+            clip: true;
+            Rectangle {
+                x: 0px;
+                width: parent.width * max(0.0, min(1.0, HomeState.search-progress));
+                height: parent.height;
+                border-radius: 3px;
+                background: Theme.play;
+                animate width { duration: 300ms; easing: ease-out; }
+            }
+        }
+        Text {
+            x: parent.width - 112px;
+            y: 18px;
+            width: 112px;
+            height: 18px;
+            text: Math.round(HomeState.search-progress * 100) + "%" + (HomeState.search-eta != "" ? "  ·  " + HomeState.search-eta : "");
+            color: Theme.text-muted;
+            font-size: 10.5px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        x: root.mid-x;
+        y: 281px;
+        width: root.mid-w - 116px;
+        visible: !HomeState.ping-searching;
+        text: HomeState.server-status;
+        color: HomeState.server-status-error ? Theme.danger : (HomeState.server-searching ? Theme.text-muted : #10fa9d);
+        font-size: 12px;
+        font-weight: 700;
+        overflow: elide;
+    }
+    Rectangle {
+        x: root.mid-x + root.mid-w - 108px;
+        y: 276px;
+        width: 108px;
+        height: 26px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #404040;
+        background: sb.has-hover ? Theme.btn-dark-hover : Theme.btn-dark;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: Tr.home-browse-servers;
+            color: Theme.text;
+            font-size: 11px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        sb := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { HomeState.open-server-browser(); }
+        }
+    }
+
+    // right column: sub places
+    if root.show-subs: Rectangle {
+        x: root.width - 301px;
+        y: 57px;
+        width: 280px;
+        height: 256px;
+        border-radius: 8px;
+        background: Theme.card-inner;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        Text { x: 17px; y: 15px; text: Tr.home-sub-places; color: Theme.text; font-size: 12px; font-weight: 700; }
+        if HomeState.sub-places.length == 0: Text {
+            x: 17px;
+            y: 48px;
+            width: 246px;
+            text: Tr.home-no-sub-places-loaded-yet;
+            color: Theme.text-muted;
+            font-size: 11px;
+        }
+        if HomeState.sub-places.length > 0: Flickable {
+            x: 14px;
+            y: 42px;
+            width: 252px;
+            height: 202px;
+            content-width: 252px;
+            content-height: sub-col.preferred-height;
+            sub-col := VerticalLayout {
+                spacing: 8px;
+                alignment: start;
+                for sub in HomeState.sub-places: Rectangle {
+                    width: 246px;
+                    height: 62px;
+                    border-radius: 6px;
+                    background: Theme.row-inner;
+                    Rectangle {
+                        x: 8px;
+                        y: 8px;
+                        width: 46px;
+                        height: 46px;
+                        border-radius: 4px;
+                        clip: true;
+                        background: #252525;
+                        Image {
+                            width: 46px;
+                            height: 46px;
+                            source: sub.has-icon ? sub.icon : (HomeState.game-has-icon ? HomeState.game-icon : @image-url("../../assets/games/thestrongestbattleground.png"));
+                            image-fit: cover;
+                        }
+                    }
+                    Text {
+                        x: 64px;
+                        y: 12px;
+                        width: 132px;
+                        text: sub.name;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        x: 64px;
+                        y: 31px;
+                        width: 132px;
+                        text: Tr.home-place-id + sub.place-id;
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        x: 204px;
+                        y: 15px;
+                        width: 32px;
+                        height: 32px;
+                        border-radius: 4px;
+                        background: sp.pressed ? Theme.play-press : (sp.has-hover ? Theme.play : #2c2c2c);
+                        IconPlay { x: 7px; y: 7px; width: 18px; height: 18px; color: Theme.text; }
+                        sp := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { HomeState.play-sub-place(sub.place-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The last 5 servers joined (any launcher); Join rejoins that exact server through Play.
+component RecentServersCard inherits Card {
+    height: col.preferred-height;
+    col := VerticalLayout {
+        padding: 17px;
+        spacing: 8px;
+        HorizontalLayout {
+            CardTitle { text: "Recent servers"; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            DarkButton {
+                height: 28px;
+                text: HomeState.recent-loading ? "Reading..." : "Refresh";
+                clicked => { HomeState.refresh-recent(); }
+            }
+        }
+        if HomeState.recent-servers.length == 0: Text {
+            text: HomeState.recent-loading ? "Reading Roblox's logs..." : "No servers yet. Join a game and it shows up here.";
+            color: Theme.text-muted;
+            font-size: 11px;
+        }
+        for r in HomeState.recent-servers: Rectangle {
+            height: 84px;
+            border-radius: 8px;
+            background: row-ta.has-hover ? #ffffff0d : #ffffff07;
+            border-width: 1px;
+            border-color: #ffffff0f;
+            row-ta := TouchArea { }
+            // game picture
+            Rectangle {
+                x: 12px;
+                y: 12px;
+                width: 60px;
+                height: 60px;
+                border-radius: 8px;
+                background: #ffffff10;
+                clip: true;
+                if r.has-icon: Image { width: parent.width; height: parent.height; source: r.icon; image-fit: cover; }
+                if !r.has-icon: Text { text: "?"; color: Theme.text-muted; font-size: 20px; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Text {
+                x: 86px;
+                y: 11px;
+                width: parent.width - 86px - 120px;
+                text: r.game;
+                color: Theme.text;
+                font-size: 13px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                x: 86px;
+                y: 32px;
+                width: parent.width - 86px - 120px;
+                text: r.place + "  ·  joined " + r.when + (r.played != "" ? "  ·  played " + r.played : "");
+                color: Theme.text-soft;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Text {
+                x: 86px;
+                y: 53px;
+                width: parent.width - 86px - 120px;
+                text: "Place " + r.place-id + (r.universe-id != "" ? "  ·  Game " + r.universe-id : "") + "  ·  Server " + r.job-id;
+                color: Theme.text-muted;
+                font-family: Theme.mono;
+                font-size: 10px;
+                overflow: elide;
+            }
+            LightButton {
+                x: parent.width - self.width - 12px;
+                y: 14px;
+                width: max(88px, self.preferred-width);
+                height: 30px;
+                text: "Join";
+                clicked => {
+                    HomeState.game-id = r.place-id;
+                    HomeState.server-id = r.job-id;
+                    HomeState.game-title = r.game;
+                    HomeState.play-game();
+                }
+            }
+            DarkButton {
+                x: parent.width - self.width - 12px;
+                y: 48px;
+                width: max(88px, self.preferred-width);
+                height: 24px;
+                text: "Copy ID";
+                clicked => { HomeState.copy-recent-id(r.job-id); }
+            }
+        }
+    }
+}
+
+component GamesCard inherits Card {
+    property <[image]> fallback-imgs: [
+        @image-url("../../assets/games/bladeball.png"),
+        @image-url("../../assets/games/bloxfruits.png"),
+        @image-url("../../assets/games/rivals.png"),
+        @image-url("../../assets/games/forsaken.png"),
+        @image-url("../../assets/games/jailbreak.png"),
+        @image-url("../../assets/games/murdermystery2.png"),
+        @image-url("../../assets/games/evade.png"),
+        @image-url("../../assets/games/thestrongestbattleground.png"),
+        @image-url("../../assets/games/bluelockrivals.png"),
+        @image-url("../../assets/games/basketballlegends.png"),
+    ];
+    height: 273px;
+    CardTitle { x: 17px; y: 18px; text: Tr.sec-games; }
+    HorizontalLayout {
+        x: 83px;
+        y: 14px;
+        height: 28px;
+        spacing: 0px;
+        alignment: start;
+        Text { text: Tr.home-region; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+        Rectangle { width: 10px; }
+        // a region needs a saved account: Roblox only tells signed-in players where a server is
+        HomeDropDown {
+            value <=> HomeState.region-pref;
+            options: [
+                "Auto (Best)",
+                "United States",
+                "Singapore",
+                "Japan",
+                "Germany",
+                "United Kingdom",
+                "Netherlands",
+                "France",
+                "Australia",
+                "India",
+            ];
+            selected(v) => { HomeState.region-changed(v); }
+        }
+        Rectangle { width: 21px; }
+        Text { text: Tr.home-server-size; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
+        Rectangle { width: 10px; }
+        HomeDropDown {
+            value <=> HomeState.server-size-pref;
+            options: ["Large Server", "Small Server", "Lowest Ping"];
+            selected(v) => { HomeState.server-size-changed(v); }
+        }
+    }
+    Rectangle {
+        x: root.width - 84px;
+        y: 14px;
+        width: 66px;
+        height: 28px;
+        border-radius: 4px;
+        background: ra.pressed ? Theme.chrome-press : (ra.has-hover ? Theme.btn-dark-hover : Theme.btn-dark);
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: Tr.c-refresh;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ra := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { HomeState.refresh-games(); }
+        }
+    }
+    CardTitle { x: 17px; y: 63px; text: Tr.sec-continue-playing; }
+    carousel := Flickable {
+        x: 17px;
+        y: 96px;
+        width: root.width - 34px;
+        height: 160px;
+        content-width: tiles-row.preferred-width;
+        content-height: 160px;
+        tiles-row := HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            for g in HomeState.game-tiles: Rectangle {
+                width: 160px;
+                height: 160px;
+                border-radius: 6px;
+                clip: true;
+                background: #333333;
+                border-width: gt.has-hover ? 2px : 0px;
+                border-color: Theme.play;
+                Image {
+                    width: 160px;
+                    height: 160px;
+                    source: g.has-icon ? g.icon : root.fallback-imgs[g.asset-index >= 0 && g.asset-index < root.fallback-imgs.length ? g.asset-index : 0];
+                    image-fit: cover;
+                }
+                Rectangle {
+                    y: 126px;
+                    width: 160px;
+                    height: 34px;
+                    background: #000000b8;
+                    Text {
+                        x: 8px;
+                        width: 144px;
+                        height: 34px;
+                        text: g.name;
+                        color: Theme.text;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                gt := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { HomeState.select-game-tile(g.place-id); }
+                }
+                // 1-click Play button — launches immediately (no Muttstrap login required)
+                Rectangle {
+                    x: 124px;
+                    y: 8px;
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: pta.pressed ? Theme.play-press : (pta.has-hover ? Theme.play-hover : #335ffff0);
+                    border-width: 1px;
+                    border-color: #ffffff44;
+                    IconPlay {
+                        x: 6px;
+                        y: 6px;
+                        width: 16px;
+                        height: 16px;
+                        color: #ffffff;
+                    }
+                    pta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { HomeState.play-game-tile(g.place-id); }
+                    }
+                }
+            }
+        }
+    }
+    if carousel.content-x < 0px: Rectangle {
+        x: 25px;
+        y: 152px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: chl.has-hover ? #2a2a2ae6 : #1a1a1acc;
+        border-width: 1px;
+        border-color: #ffffff30;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "‹";
+            color: Theme.text;
+            font-size: 20px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        chl := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                carousel.content-x = min(0px, carousel.content-x + 344px);
+            }
+        }
+    }
+    Rectangle {
+        x: root.width - 57px;
+        y: 152px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: ch.has-hover ? #2a2a2ae6 : #1a1a1acc;
+        border-width: 1px;
+        border-color: #ffffff30;
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "›";
+            color: Theme.text;
+            font-size: 20px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        ch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                carousel.content-x = max(min(0px, carousel.width - carousel.content-width), carousel.content-x - 344px);
+            }
+        }
+    }
+}
+
+component SmallActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    callback clicked();
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.danger ? #ff6b6b80 : (root.accent ? Theme.play : #444444);
+    background: root.danger
+        ? (ta.has-hover ? #7f1d1d : #4c1d1d)
+        : (root.accent ? (ta.has-hover ? Theme.play-hover : Theme.play) : (ta.has-hover ? Theme.btn-dark-hover : Theme.btn-dark));
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component HomeModalOverlay inherits Rectangle {
+    background: #000000a8;
+    // Backdrop click closes dialog cleanly
+    TouchArea {
+        clicked => { HomeState.close-dialog(); }
+    }
+
+    Rectangle {
+        x: (root.width - self.width) / 2;
+        y: HomeState.dialog == "servers" ? 210px : 44px;
+        width: min(root.width - 40px, HomeState.dialog == "servers" ? 680px : 560px);
+        height: modal-body.preferred-height;
+        border-radius: 8px;
+        background: #28282b;
+        border-width: 1px;
+        border-color: #424246;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000090;
+
+        modal-body := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+
+            // --- Account Manager Dialog ---
+            if HomeState.dialog == "accounts": VerticalLayout {
+                spacing: 12px;
+                Text { text: Tr.home-account-manager; color: Theme.text; font-size: 16px; font-weight: 700; }
+                Text {
+                    text: Tr.home-accounts-are-dpapi-encrypted-to;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if HomeState.accounts-unreadable: Rectangle {
+                    border-radius: 6px;
+                    background: #451a1a;
+                    border-width: 1px;
+                    border-color: Theme.danger;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: Tr.home-accounts-json-could-not-be;
+                            color: #fecaca;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            SmallActionButton {
+                                text: Tr.home-reset-accounts-json;
+                                danger: true;
+                                clicked => { HomeState.reset-unreadable-accounts(); }
+                            }
+                        }
+                    }
+                }
+                if HomeState.account-action-status != "": Text {
+                    text: HomeState.account-action-status;
+                    color: #10fa9d;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if HomeState.accounts.length == 0: Text {
+                    height: 44px;
+                    text: Tr.home-no-roblox-accounts-saved-yet;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if HomeState.accounts.length > 0: Flickable {
+                    height: min(260px, acct-list.preferred-height);
+                    content-height: acct-list.preferred-height;
+                    acct-list := VerticalLayout {
+                        spacing: 8px;
+                        for acct in HomeState.accounts: Rectangle {
+                            border-radius: 6px;
+                            background: acct.selected ? #343746 : Theme.card-inner;
+                            border-width: 1px;
+                            border-color: acct.selected ? Theme.play : Theme.card-border;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: space-between;
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        Text {
+                                            text: acct.display + (acct.selected ? Tr.home-active : "");
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            font-weight: 700;
+                                        }
+                                        Text { text: "@" + acct.name + "  •  ID " + acct.id; color: Theme.text-muted; font-size: 11px; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        alignment: end;
+                                        if !acct.selected: SmallActionButton {
+                                            text: Tr.home-select;
+                                            accent: true;
+                                            clicked => { HomeState.select-account(acct.id); }
+                                        }
+                                        SmallActionButton {
+                                            text: Tr.nav-home;
+                                            clicked => { HomeState.launch-account-home(acct.id); }
+                                        }
+                                        if HomeState.confirm-remove-id != acct.id: SmallActionButton {
+                                            text: Tr.c-remove;
+                                            danger: true;
+                                            clicked => { HomeState.confirm-remove-id = acct.id; }
+                                        }
+                                        if HomeState.confirm-remove-id == acct.id: SmallActionButton {
+                                            text: Tr.home-confirm-remove;
+                                            danger: true;
+                                            clicked => {
+                                                HomeState.confirm-remove-id = "";
+                                                HomeState.remove-account(acct.id);
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text { text: Tr.home-version-profile; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+                                    Rectangle {
+                                        width: 180px;
+                                        height: 24px;
+                                        border-radius: 4px;
+                                        background: Theme.search-bg;
+                                        border-width: 1px;
+                                        border-color: #444444;
+                                        vp-in := TextInput {
+                                            x: 6px;
+                                            width: parent.width - 12px;
+                                            height: parent.height;
+                                            text: acct.version-profile-id;
+                                            color: Theme.text;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                            single-line: true;
+                                            accepted => { HomeState.update-account-profile(acct.id, self.text); }
+                                        }
+                                    }
+                                    SmallActionButton {
+                                        text: Tr.home-set;
+                                        clicked => { HomeState.update-account-profile(acct.id, vp-in.text); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    LightButton {
+                        text: Tr.home-add-account;
+                        clicked => { HomeState.start-device-login(); }
+                    }
+                    if HomeState.accounts.length > 1: DarkButton {
+                        text: Tr.home-bulk-launch-all;
+                        clicked => { HomeState.bulk-launch-all(); }
+                    }
+                    DarkButton {
+                        text: Tr.btn-close;
+                        clicked => { HomeState.close-dialog(); }
+                    }
+                }
+            }
+
+            // --- Cross-Device Login Dialog ---
+            if HomeState.dialog == "login": VerticalLayout {
+                spacing: 12px;
+                Text { text: Tr.home-roblox-cross-device-login; color: Theme.text; font-size: 16px; font-weight: 700; }
+                Text {
+                    text: Tr.home-your-password-never-reaches-muttstrap;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 64px;
+                    border-radius: 6px;
+                    background: Theme.search-bg;
+                    border-width: 1px;
+                    border-color: Theme.play;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: HomeState.login-code != "" ? HomeState.login-code : Tr.home-requesting-code;
+                        color: Theme.text;
+                        font-family: Theme.mono;
+                        font-size: 24px;
+                        font-weight: 700;
+                        letter-spacing: 3px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: HomeState.login-status;
+                    color: HomeState.login-error ? Theme.danger : #10fa9d;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    LightButton {
+                        text: Tr.home-open-cross-device-page;
+                        clicked => { HomeState.open-cross-device-url(); }
+                    }
+                    if !HomeState.login-busy: DarkButton {
+                        text: Tr.home-new-code;
+                        clicked => { HomeState.start-device-login(); }
+                    }
+                    DarkButton {
+                        text: Tr.btn-cancel;
+                        clicked => { HomeState.cancel-device-login(); }
+                    }
+                }
+            }
+
+            // --- Public Server Browser Dialog ---
+            if HomeState.dialog == "servers": VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: Tr.home-public-servers-place + HomeState.resolved-place-id;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: HomeState.servers-status != "" ? HomeState.servers-status : Tr.home-click-locate-on-one-server;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if HomeState.servers.length == 0 && !HomeState.servers-loading: Text {
+                    height: 44px;
+                    text: Tr.home-no-joinable-public-servers-returned;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                if HomeState.servers.length > 0: Flickable {
+                    height: min(300px, srv-list.preferred-height);
+                    content-height: srv-list.preferred-height;
+                    srv-list := VerticalLayout {
+                        spacing: 6px;
+                        for s[idx] in HomeState.servers: Rectangle {
+                            height: 40px;
+                            border-radius: 5px;
+                            background: Theme.card-inner;
+                            border-width: 1px;
+                            border-color: Theme.card-border;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text { width: 64px; text: s.players-text; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                    Text { width: 58px; text: s.ping-text; color: #10fa9d; font-size: 11px; vertical-alignment: center; }
+                                    Text { width: 54px; text: s.fps-text; color: Theme.text-muted; font-size: 11px; vertical-alignment: center; }
+                                    Text { width: 170px; text: s.region; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; overflow: elide; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SmallActionButton {
+                                            text: s.locating ? "..." : Tr.home-locate;
+                                            clicked => { HomeState.locate-server(idx); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SmallActionButton {
+                                            text: Tr.home-select;
+                                            accent: true;
+                                            clicked => { HomeState.pick-server(s.id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if HomeState.servers-has-more: DarkButton {
+                        text: HomeState.servers-loading ? Tr.home-loading : Tr.home-load-more;
+                        clicked => { HomeState.load-more-servers(); }
+                    }
+                    DarkButton {
+                        text: Tr.btn-close;
+                        clicked => { HomeState.close-dialog(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component HomePage inherits Rectangle {
+    // Kept for AppWindow compatibility (`ui/app.slint`)
+    callback join-game(string, string);
+    preferred-height: max(body.preferred-height, HomeState.dialog != "" ? 640px : 0px);
+
+    body := VerticalLayout {
+        width: 100%;
+        spacing: 0px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                PageHeader {
+                    title: Tr.hdr-home-title;
+                    subtitle: Tr.hdr-home-sub;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                DarkButton {
+                    height: 32px;
+                    text: SettingsBridge.studio-busy ? "..." : Tr.btn-launch-studio;
+                    clicked => { SettingsBridge.launch-studio(); }
+                }
+            }
+        }
+        Rectangle { height: 15px; }
+        VerticalLayout {
+            spacing: 20px;
+            AccountsCard { }
+            FriendsCard { }
+            JoinGameCard { }
+            GamesCard { }
+            RecentServersCard { }
+        }
+    }
+
+    if HomeState.dialog != "": HomeModalOverlay {
+        width: 100%;
+        height: 100%;
+    }
+}

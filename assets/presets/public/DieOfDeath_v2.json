@@ -1,0 +1,23 @@
+{
+  "CSGLevelOfDetailSwitchingDistance": "0",
+  "CSGLevelOfDetailSwitchingDistanceL12": "0",
+  "CSGLevelOfDetailSwitchingDistanceL23": "0",
+  "CSGLevelOfDetailSwitchingDistanceL34": "0",
+  "DebugDisplayFPS": "True",
+  "DebugForceFSMCPULightCulling": "True",
+  "DebugLimitMinTextureResolutionWhenSkipMips": "9999999999999999",
+  "DebugSkyGray": "True",
+  "DebugTextureManagerSkipMips": "10",
+  "DFIntDebugTextureManagerSkipMips": "10",
+  "DisablePostFx": "True",
+  "DoNotSkipMipsBasedOnSystemMemoryPS": "True",
+  "EnablePowerTraceModule": "True",
+  "IncludePowerSaverMode": "True",
+  "PerformanceControlTextureQualityBestUtility": "-1",
+  "RenderUseTextureManager224": "False",
+  "TerrainArraySliceSize": "0",
+  "TextureCompositorActiveJobs": "0",
+  "TextureQualityOverride": "0",
+  "TextureQualityOverrideEnabled": "True",
+  "TM2SkipMipsForUnstreamable2": "True"
+}

@@ -1,0 +1,795 @@
+// Mods page — reversible OriginalFiles engine, custom font, presets, conflict guard, and safe mod toggles.
+import { Theme } from "../theme.slint";
+import { LiveBadge } from "../controls.slint";
+import { AutoSave } from "../autosave.slint";
+import { Tr } from "../i18n.slint";
+import { Glyph, PageHeader, LightButton, DarkButton } from "../controls.slint";
+import { Toggle } from "../settings_controls.slint";
+
+// One font picker row: `value` is saved, `label` shown, `family` draws the preview.
+export struct FontChoice {
+    value: string,
+    label: string,
+    family: string,
+    note: string,
+}
+
+export global ModsPrefs {
+    in-out property <[FontChoice]> font-choices;
+    in-out property <string> custom-font-label: "Default";
+    in-out property <string> custom-font-family: "";
+    in-out property <[string]> cursor-options: ["Default", "From 2006", "From 2013", "Custom"];
+    in-out property <[string]> shiftlock-options: ["Default", "Muttstrap", "Custom"];
+    in-out property <[string]> emoji-options: ["Default", "Catmoji", "Windows 11", "Windows 10", "Windows 8.1"];
+
+    in-out property <string> custom-font: "Default";
+    in-out property <string> cursor-type: "Default";
+    in-out property <string> shiftlock-name: "Default";
+    in-out property <bool> old-avatar-bg: false;
+    in-out property <bool> old-sounds: false;
+    in-out property <bool> classic-death-sound: false;
+    in-out property <string> emoji-type: "Default";
+
+    in-out property <bool> fullbright: false;
+    in-out property <bool> dark-texture: false;
+    in-out property <bool> rainbow-ui: false;
+    in-out property <bool> lighting-overlays: false;
+    in-out property <float> brightness: 50.0;
+    in-out property <bool> motion-blur: false;
+    in-out property <bool> server-details: false;
+
+    in-out property <string> conflict-warning: "";
+    in-out property <string> sync-status: "";
+    in-out property <bool> emoji-pack-ready: false;
+    in-out property <string> dialog: ""; // "", "help", "custom-font", "custom-shiftlock", "custom-cursor"
+    in-out property <string> d-path: "";
+    in-out property <string> d-error: "";
+
+    callback changed();
+    callback remove-custom-font();
+    callback apply-custom-font-path(string) -> string;
+    callback apply-custom-shiftlock-path(string) -> string;
+    callback apply-custom-cursor-path(string) -> string;
+    // native Open dialog for "custom-font" / "custom-shiftlock"; "" when cancelled
+    callback browse-path(string) -> string;
+    callback sync-now();
+    callback restore-originals();
+    callback open-builtin-mods-folder();
+}
+
+// Mods cards: radius 5 + 1px border.
+component MCard inherits Rectangle {
+    background: Theme.card;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+}
+
+// Navigational card: icon, title + subtitle, small trailing chevron.
+component ActionCard inherits MCard {
+    in property <string> glyph;
+    in property <string> icon-path;
+    in property <string> title;
+    in property <string> subtitle;
+    callback clicked;
+    height: 72px;
+    background: ta.has-hover ? #323234f0 : Theme.card;
+    if root.icon-path == "": Glyph { x: 14px; y: 26px; width: 20px; height: 20px; text: root.glyph; font-size: 20px; }
+    if root.icon-path != "": Path {
+        x: 13px;
+        y: 25px;
+        width: 23px;
+        height: 23px;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        commands: root.icon-path;
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+        fill: transparent;
+    }
+    Text { x: 45px; y: 20px; text: root.title; color: Theme.text; font-size: 12px; font-weight: 600; }
+    Text { x: 45px; y: 38px; text: root.subtitle; color: Theme.text-muted; font-size: 10px; }
+    Glyph {
+        x: root.width - 23px;
+        y: 2px;
+        width: 10px;
+        height: root.height;
+        text: "\u{E76C}";
+        font-size: 6px;
+        stroke-width: 0.9px;
+        color: Theme.text-muted;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// Interactive combobox with PopupWindow.
+component MCombo inherits Rectangle {
+    in-out property <string> value: "Default";
+    in property <[string]> options;
+    callback selected(string);
+    width: 190px;
+    height: 36px;
+    border-radius: 4px;
+    border-width: 2px;
+    border-color: #3a3a3a;
+    background: ta.has-hover ? #4e4e4e : Theme.dropdown;
+    Text {
+        x: 13px;
+        width: root.width - 42px;
+        height: root.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.width - 25px;
+        y: -1px;
+        height: root.height;
+        text: "▼";
+        color: Theme.text-muted;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => {
+            if root.options.length > 0 { popup.show(); }
+        }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: min(260px, root.options.length * 28px + 8px);
+        Rectangle {
+            background: Theme.combo-popup;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-height: root.options.length * 28px + 8px;
+                VerticalLayout {
+                    padding: 4px;
+                    for opt in root.options: Rectangle {
+                        height: 28px;
+                        border-radius: 3px;
+                        background: ia.has-hover ? #565656 : (opt == root.value ? #ffffff14 : transparent);
+                        Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: opt;
+                            color: Theme.text;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ia := TouchArea {
+                            clicked => {
+                                root.value = opt;
+                                root.selected(opt);
+                                AutoSave.poke();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Font picker: every row is drawn in its own font, the face shows the chosen one.
+component FontCombo inherits Rectangle {
+    in property <[FontChoice]> choices;
+    width: 220px;
+    height: 36px;
+    border-radius: 4px;
+    border-width: 2px;
+    border-color: #3a3a3a;
+    background: ta.has-hover ? #4e4e4e : Theme.dropdown;
+    Text {
+        x: 13px;
+        width: root.width - 42px;
+        height: root.height;
+        text: ModsPrefs.custom-font-label;
+        font-family: ModsPrefs.custom-font-family;
+        color: Theme.text;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Text {
+        x: root.width - 25px;
+        y: -1px;
+        height: root.height;
+        text: "▼";
+        color: Theme.text-muted;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => {
+            if root.choices.length > 0 { popup.show(); }
+        }
+    }
+    popup := PopupWindow {
+        x: root.width - 340px;
+        y: root.height + 2px;
+        width: 340px;
+        height: min(380px, root.choices.length * 50px + 8px);
+        Rectangle {
+            background: Theme.combo-popup;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            Flickable {
+                width: parent.width;
+                height: parent.height;
+                content-height: root.choices.length * 50px + 8px;
+                VerticalLayout {
+                    padding: 4px;
+                    for c in root.choices: Rectangle {
+                        height: 50px;
+                        border-radius: 3px;
+                        background: ia.has-hover ? #565656 : (c.value == ModsPrefs.custom-font ? #ffffff14 : transparent);
+                        Text {
+                            x: 10px;
+                            y: 5px;
+                            width: parent.width - 96px;
+                            height: 24px;
+                            text: c.label;
+                            font-family: c.family;
+                            color: Theme.text;
+                            font-size: 17px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            x: 10px;
+                            y: 29px;
+                            width: parent.width - 96px;
+                            height: 16px;
+                            text: "The quick brown fox jumps 0123";
+                            font-family: c.family;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle {
+                            x: parent.width - note.preferred-width - 26px;
+                            y: (parent.height - 18px) / 2;
+                            width: note.preferred-width + 14px;
+                            height: 18px;
+                            border-radius: 9px;
+                            background: #ffffff10;
+                            note := Text {
+                                text: c.note;
+                                color: Theme.text-muted;
+                                font-size: 9px;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                            }
+                        }
+                        ia := TouchArea {
+                            clicked => {
+                                ModsPrefs.custom-font = c.value;
+                                ModsPrefs.custom-font-label = c.label;
+                                ModsPrefs.custom-font-family = c.family;
+                                ModsPrefs.changed();
+                                AutoSave.poke();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Live sample of the chosen font, so it can be judged before launching Roblox.
+component FontPreview inherits MCard {
+    height: 132px;
+    Text {
+        x: 17px;
+        y: 12px;
+        text: "PREVIEW · " + ModsPrefs.custom-font-label;
+        color: Theme.text-muted;
+        font-size: 10px;
+        font-weight: 600;
+    }
+    Text {
+        x: 17px;
+        y: 32px;
+        width: root.width - 34px;
+        text: "The quick brown fox jumps over the lazy dog";
+        font-family: ModsPrefs.custom-font-family;
+        color: Theme.text;
+        font-size: 24px;
+        overflow: elide;
+    }
+    Text {
+        x: 17px;
+        y: 70px;
+        width: root.width - 34px;
+        text: "ABCDEFGHIJKLMNOPQRSTUVWXYZ  abcdefghijklmnopqrstuvwxyz  0123456789 !?&";
+        font-family: ModsPrefs.custom-font-family;
+        color: Theme.text-soft;
+        font-size: 14px;
+        overflow: elide;
+    }
+    Text {
+        x: 17px;
+        y: 98px;
+        width: root.width - 34px;
+        text: "[Player1]: gg, that obby was hard!   Health 100   Leaderboard";
+        font-family: ModsPrefs.custom-font-family;
+        color: Theme.text-muted;
+        font-size: 13px;
+        overflow: elide;
+    }
+}
+
+component MRow inherits MCard {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> live-only: false;
+    in property <length> control-spacing: 8px;
+    height: 62px;
+    title-t := Text {
+        x: 17px;
+        y: (root.height - 62px) / 2 + 15px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+    }
+    if root.live-only: LiveBadge {
+        x: title-t.x + title-t.preferred-width + 8px;
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+    }
+    Text {
+        x: 17px;
+        y: (root.height - 62px) / 2 + 33px;
+        text: root.description;
+        // stop before the controls so narrow windows don't run text under them
+        width: root.width - 17px - ctl.preferred-width - 24px;
+        overflow: elide;
+        color: Theme.text-muted;
+        font-size: 10px;
+    }
+    ctl := HorizontalLayout {
+        x: 0px;
+        width: root.width - 17px;
+        height: self.preferred-height;
+        y: Math.round((root.height - self.height) / 2px) * 1px;
+        spacing: root.control-spacing;
+        alignment: end;
+        @children
+    }
+}
+
+component MSection inherits Rectangle {
+    in property <string> text;
+    in property <length> text-y: 22px;
+    height: 49px;
+    Text { x: 0px; y: root.text-y; text: root.text; color: Theme.text; font-size: 14px; font-weight: 600; }
+}
+
+component MRemoveButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 66px;
+    height: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.enabled ? #683838 : #3a3a3a;
+    background: root.enabled ? (ta.has-hover ? #6c3333 : #522929) : #535353;
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: root.enabled ? Theme.text : #989898;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MPlusButton inherits Rectangle {
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: #444444;
+    background: ta.has-hover ? #333333 : #2a2a2a;
+    Text {
+        width: root.width;
+        height: root.height;
+        text: "+";
+        color: ta.has-hover ? Theme.text : #888888;
+        font-size: 15px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ModsPage inherits VerticalLayout {
+    callback open-mods-folder();
+    callback open-help();
+    callback open-compat();
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-mods-title;
+        subtitle: Tr.hdr-mods-sub;
+    }
+    Rectangle { height: 22px; }
+
+    if ModsPrefs.conflict-warning != "": Rectangle {
+        height: 40px;
+        border-radius: 5px;
+        border-width: 1px;
+        border-color: #b45309;
+        background: #451a03c0;
+        Text {
+            x: 14px;
+            width: parent.width - 28px;
+            height: parent.height;
+            text: ModsPrefs.conflict-warning;
+            color: #fde68a;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+    if ModsPrefs.conflict-warning != "": Rectangle { height: 10px; }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: stretch;
+        ActionCard {
+            icon-path: "M 2 4 C 2 2.9 2.9 2 4 2 L 8.5 2 C 9.3 2 10 2.4 10.6 3.1 L 11.9 4.9 C 12.3 5.6 13.1 6 13.9 6 L 19 6 C 20.1 6 21 6.9 21 8 L 21 16 C 21 17.1 20.1 18 19 18 L 3 18 C 1.9 18 1 17.1 1 16 L 1 5 C 1 4.5 1.4 4 2 4 Z";
+            title: Tr.btn-open-mods-folder;
+            subtitle: Tr.mod-manage-custom-roblox-mods-here;
+            clicked => { root.open-mods-folder(); }
+        }
+        ActionCard {
+            glyph: "\u{E9CE}";
+            title: Tr.mod-help;
+            subtitle: Tr.mod-see-info-about-managing-protecting;
+            clicked => { root.open-help(); }
+        }
+    }
+    Rectangle { height: 10px; }
+    ActionCard {
+        icon-path: "M 14.7 6.3 C 14.3 4.4 12.8 2.8 10.8 2.3 C 9.1 1.9 7.4 2.4 6.2 3.6 L 8.4 5.8 L 5.8 8.4 L 3.6 6.2 C 2.4 7.4 1.9 9.1 2.3 10.8 C 2.8 12.8 4.4 14.3 6.3 14.7 L 17.2 21.6 C 17.8 22 18.6 22 19.2 21.5 L 21.5 19.2 C 22 18.6 22 17.8 21.6 17.2 Z";
+        title: Tr.mod-manage-compatibility-settings;
+        subtitle: Tr.mod-configure-application-parameters-such-as;
+        clicked => { root.open-compat(); }
+    }
+    Rectangle { height: 10px; }
+    MCard {
+        height: 52px;
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            spacing: 8px;
+            Text {
+                text: ModsPrefs.sync-status != "" ? ModsPrefs.sync-status : Tr.mod-mods-sync-automatically-on-save;
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            VerticalLayout {
+                alignment: center;
+                DarkButton {
+                    text: "BuiltInMods";
+                    clicked => { ModsPrefs.open-builtin-mods-folder(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                DarkButton {
+                    text: Tr.btn-sync-now;
+                    clicked => { ModsPrefs.sync-now(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                DarkButton {
+                    text: Tr.btn-restore-originals;
+                    clicked => { ModsPrefs.restore-originals(); }
+                }
+            }
+        }
+    }
+
+    MSection { height: 55px; text-y: 28px; text: Tr.sec-custom-font; }
+    MRow {
+        title: Tr.mod-use-custom-font;
+        description: Tr.mod-custom-file-needed-for-presets;
+        control-spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            MPlusButton {
+                // one click, like other bootstrappers: pick a file, apply it; the dialog only shows on a bad file
+                clicked => {
+                    let picked = ModsPrefs.browse-path("custom-font");
+                    if picked != "" {
+                        ModsPrefs.d-error = ModsPrefs.apply-custom-font-path(picked);
+                        if ModsPrefs.d-error != "" {
+                            ModsPrefs.d-path = picked;
+                            ModsPrefs.dialog = "custom-font";
+                        }
+                    }
+                }
+            }
+        }
+        FontCombo {
+            choices: ModsPrefs.font-choices;
+        }
+        VerticalLayout {
+            alignment: center;
+            MRemoveButton {
+                text: Tr.c-remove;
+                enabled: ModsPrefs.custom-font != "Default";
+                clicked => { ModsPrefs.remove-custom-font(); }
+            }
+        }
+    }
+    if ModsPrefs.custom-font != "Default": Rectangle { height: 10px; }
+    if ModsPrefs.custom-font != "Default": FontPreview { }
+
+    MSection { text: Tr.sec-mod-presets; }
+    VerticalLayout {
+        spacing: 10px;
+        MRow {
+            title: Tr.mod-mouse-cursor;
+            description: Tr.mod-bundled-2006-2013-choose-classic;
+            control-spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                MPlusButton {
+                    // pick a PNG, apply it; the dialog only shows on a bad file
+                    clicked => {
+                        let picked = ModsPrefs.browse-path("custom-cursor");
+                        if picked != "" {
+                            ModsPrefs.d-error = ModsPrefs.apply-custom-cursor-path(picked);
+                            if ModsPrefs.d-error != "" {
+                                ModsPrefs.d-path = picked;
+                                ModsPrefs.dialog = "custom-cursor";
+                            }
+                        }
+                    }
+                }
+            }
+            MCombo {
+                value <=> ModsPrefs.cursor-type;
+                options: ModsPrefs.cursor-options;
+                selected => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            title: Tr.mod-custom-shiftlock;
+            description: Tr.mod-bundled-muttstrap-change-the-shift;
+            VerticalLayout {
+                alignment: center;
+                MPlusButton {
+                    clicked => {
+                        ModsPrefs.d-path = "";
+                        ModsPrefs.d-error = "";
+                        ModsPrefs.dialog = "custom-shiftlock";
+                    }
+                }
+            }
+            MCombo {
+                value <=> ModsPrefs.shiftlock-name;
+                options: ModsPrefs.shiftlock-options;
+                selected => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            height: 58px;
+            title: Tr.lbl-classic-death-sound;
+            description: Tr.mod-bundled-replaces-content-sounds-ouch;
+            Toggle {
+                checked <=> ModsPrefs.classic-death-sound;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            height: 58px;
+            title: Tr.mod-use-old-avatar-editor-background;
+            description: Tr.mod-desc-old-avatar-bg;
+            Toggle {
+                checked <=> ModsPrefs.old-avatar-bg;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            height: 58px;
+            title: Tr.mod-emulate-old-character-sounds;
+            description: Tr.mod-desc-old-sounds;
+            Toggle {
+                checked <=> ModsPrefs.old-sounds;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            title: Tr.mod-preferred-emoji-type;
+            description: (ModsPrefs.emoji-pack-ready ? Tr.mod-ready : "") + Tr.mod-desc-emoji-download;
+            MCombo {
+                width: 220px;
+                value <=> ModsPrefs.emoji-type;
+                options: ModsPrefs.emoji-options;
+                selected => { ModsPrefs.changed(); }
+            }
+        }
+    }
+
+    MSection { text: Tr.sec-advanced-mods; }
+    VerticalLayout {
+        spacing: 10px;
+        MRow {
+            height: 58px;
+            title: Tr.mod-fullbright-no-shadows;
+            live-only: true;
+            description: Tr.mod-sets-fflagdebugrenderforcefullbright-true-unless-overridden;
+            Toggle {
+                checked <=> ModsPrefs.fullbright;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            height: 58px;
+            title: Tr.mod-rainbow-ui-elements;
+            live-only: true;
+            description: Tr.mod-sets-fflagdebugdisplayunthemedinstances-true-via-clientappsettings;
+            Toggle {
+                checked <=> ModsPrefs.rainbow-ui;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+        MRow {
+            height: 58px;
+            title: Tr.mod-motion-blur-effect;
+            live-only: true;
+            description: Tr.mod-sets-fflagdebuggraphicsdisablemotionblur-false-in-clientappsettings;
+            Toggle {
+                checked <=> ModsPrefs.motion-blur;
+                toggled => { ModsPrefs.changed(); }
+            }
+        }
+    }
+}
+
+// Modal for Mods Help, Custom Font path, or Custom Shiftlock PNG path.
+export component ModsDialog inherits Rectangle {
+    background: #000000a0;
+    TouchArea { }
+
+    Rectangle {
+        width: max(460px, root.width * 0.42);
+        height: body.preferred-height;
+        border-radius: 6px;
+        background: #2d2d2d;
+        border-width: 1px;
+        border-color: Theme.dark-btn-border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000080;
+
+        body := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+            Text {
+                text: ModsPrefs.dialog == "help"
+                    ? Tr.mod-managing-roblox-mods
+                    : ModsPrefs.dialog == "custom-font"
+                        ? Tr.mod-load-custom-font-ttf-otf
+                        : ModsPrefs.dialog == "custom-cursor"
+                            ? "Use your own cursor (PNG)"
+                            : Tr.mod-import-custom-shiftlock-png;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            if ModsPrefs.dialog == "help": Text {
+                text: "Place override files inside %APPDATA%\\Muttstrap\\Mods\\ mirroring Roblox's build folder (e.g. content\\textures\\...).\n\nProtection rules:\n• ClientSettings\\ClientAppSettings.json, AppSettings.xml, .exe, .dll, .lock, .mesh, .bak, README.txt, and .. traversal are always blocked.\n• Original Roblox files are backed up to .muttstrap-mods\\OriginalFiles\\ before overwriting and restored cleanly when removed.\n• Built-in options (Custom Font, Classic Cursor, Custom Shiftlock) override conflicting files in Mods\\ and surface a warning banner.";
+                color: Theme.text-soft;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if ModsPrefs.dialog != "help": VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: ModsPrefs.dialog == "custom-font"
+                        ? Tr.mod-full-path-to-a-ttf
+                        : Tr.mod-full-path-to-a-png;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        height: 34px;
+                        border-radius: 4px;
+                        background: Theme.search-bg;
+                        border-width: 1px;
+                        border-color: pi.has-focus ? #6a6a6a : Theme.dark-btn-border;
+                        clip: true;
+                        pi := TextInput {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            text <=> ModsPrefs.d-path;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            single-line: true;
+                        }
+                    }
+                    DarkButton {
+                        text: Tr.int-browse;
+                        clicked => {
+                            let picked = ModsPrefs.browse-path(ModsPrefs.dialog);
+                            if picked != "" {
+                                ModsPrefs.d-path = picked;
+                                ModsPrefs.d-error = "";
+                            }
+                        }
+                    }
+                }
+                if ModsPrefs.d-error != "": Text {
+                    text: ModsPrefs.d-error;
+                    color: Theme.danger;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                if ModsPrefs.dialog != "help": LightButton {
+                    text: Tr.btn-apply;
+                    clicked => {
+                        if ModsPrefs.dialog == "custom-font" {
+                            ModsPrefs.d-error = ModsPrefs.apply-custom-font-path(ModsPrefs.d-path);
+                        } else if ModsPrefs.dialog == "custom-cursor" {
+                            ModsPrefs.d-error = ModsPrefs.apply-custom-cursor-path(ModsPrefs.d-path);
+                        } else {
+                            ModsPrefs.d-error = ModsPrefs.apply-custom-shiftlock-path(ModsPrefs.d-path);
+                        }
+                        if ModsPrefs.d-error == "" {
+                            ModsPrefs.dialog = "";
+                        }
+                    }
+                }
+                DarkButton {
+                    text: ModsPrefs.dialog == "help" ? Tr.btn-close : Tr.btn-cancel;
+                    clicked => { ModsPrefs.dialog = ""; }
+                }
+            }
+        }
+    }
+}

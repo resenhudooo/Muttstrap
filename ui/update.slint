@@ -1,0 +1,192 @@
+// Update checker UI: the title-bar status pill and the "new version" dialog.
+// State and the actual check / download / verify / swap live in src/updater.rs.
+import { Theme } from "theme.slint";
+import { Tr } from "i18n.slint";
+import { LightButton, DarkButton } from "controls.slint";
+
+export global UpdateState {
+    // "idle" (before the first check, shown as Checking) | "checking" | "current" | "available" | "downloading"
+    // | "error" | "off" (checks switched off / unsigned dev build)
+    in-out property <string> status: "idle";
+    in-out property <string> current-version: "v1.0.0";
+    in-out property <string> latest-version;
+    in-out property <string> notes;
+    // error / progress text shown in the dialog (empty = the default restart note)
+    in-out property <string> message;
+    in-out property <bool> dialog-open: false;
+    callback check();
+    callback install();
+}
+
+// Title-bar pill next to the logo, FFM-style: status dot + version + state.
+// Green pulsing dot = up to date, amber = checking, blue pill = update ready (click to open), red = check failed.
+// Click checks again, or opens the waiting update.
+export component UpdatePill inherits Rectangle {
+    property <string> st: UpdateState.status;
+    property <bool> hot: root.st == "available";
+    property <bool> pulse;
+    property <color> dot: root.st == "current" ? #22c55e
+        : root.hot ? #ffffff
+        : (root.st == "checking" || root.st == "downloading" || root.st == "idle") ? #f59e0b
+        : root.st == "error" ? #ef4444
+        : #8a8a8a;
+    property <string> label: root.hot ? Tr.upd-available + "  " + UpdateState.latest-version
+        : root.st == "checking" ? Tr.c-checking
+        : root.st == "downloading" ? Tr.upd-downloading
+        : root.st == "current" ? Tr.upd-up-to-date
+        : root.st == "error" ? "Can't check"
+        : root.st == "off" ? "Auto-check off"
+        : Tr.c-checking;
+    height: 22px;
+    width: row.preferred-width;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: root.hot ? #7fa2ff : #ffffff1a;
+    background: root.hot ? (ta.has-hover ? #4a73ff : Theme.play) : (ta.has-hover ? #ffffff14 : #00000033);
+    animate background { duration: 120ms; }
+    row := HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+        // 8px dot at a whole-pixel y (centred in the 22px pill): a 7px dot sat on half pixels and shimmered
+        Rectangle {
+            width: 8px;
+            // glow: fixed blur, only its opacity breathes (animating the blur radius made the dot wobble)
+            Rectangle {
+                x: 0px;
+                y: 7px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.dot;
+                drop-shadow-blur: 7px;
+                drop-shadow-color: root.dot;
+                opacity: root.st == "current" ? (root.pulse ? 0.85 : 0.15) : 0.0;
+                animate opacity { duration: 1500ms; easing: ease-in-out; }
+            }
+            Rectangle {
+                x: 0px;
+                y: 7px;
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.dot;
+            }
+        }
+        if !root.hot: Text {
+            text: UpdateState.current-version;
+            color: Theme.text-muted;
+            font-size: 11px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: root.hot ? #ffffff : root.st == "current" ? #86efac : root.st == "error" ? #fca5a5 : Theme.text-soft;
+            font-size: 11px;
+            font-weight: root.hot ? 700 : 600;
+            vertical-alignment: center;
+        }
+    }
+    // 1.5s alternate, only while the dot is green (two repaints per cycle when idle elsewhere)
+    Timer {
+        interval: 1500ms;
+        running: root.st == "current";
+        triggered => { root.pulse = !root.pulse; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            if (UpdateState.status == "available") {
+                UpdateState.dialog-open = true;
+            } else if (UpdateState.status != "checking" && UpdateState.status != "downloading") {
+                UpdateState.check();
+            }
+        }
+    }
+}
+
+// Modal "a new version is ready" dialog with release notes, Later and Update now.
+export component UpdateDialog inherits Rectangle {
+    property <bool> busy: UpdateState.status == "downloading";
+    background: #000000a8;
+    TouchArea { }
+    Rectangle {
+        width: 540px;
+        height: col.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        background: Theme.card;
+        col := VerticalLayout {
+            padding: 22px;
+            spacing: 12px;
+            Text { text: Tr.upd-dialog-title; color: Theme.text; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 28px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 2px;
+                    Text { text: Tr.upd-installed; color: Theme.text-muted; font-size: 11px; }
+                    Text { text: UpdateState.current-version; color: Theme.text-soft; font-size: 15px; font-weight: 600; }
+                }
+                VerticalLayout {
+                    spacing: 2px;
+                    Text { text: Tr.upd-latest; color: Theme.text-muted; font-size: 11px; }
+                    Text { text: UpdateState.latest-version; color: #7fa2ff; font-size: 15px; font-weight: 700; }
+                }
+            }
+            Text { text: Tr.upd-whats-new; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Rectangle {
+                height: 190px;
+                border-radius: 6px;
+                background: #0000002e;
+                clip: true;
+                notes-fl := Flickable {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 20px;
+                    content-height: notes-text.preferred-height;
+                    notes-text := Text {
+                        width: notes-fl.width;
+                        text: UpdateState.notes != "" ? UpdateState.notes : "-";
+                        color: Theme.text-soft;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Text {
+                text: UpdateState.message != "" ? UpdateState.message : Tr.upd-restart-note;
+                color: UpdateState.status == "error" ? Theme.danger : Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+                DarkButton {
+                    text: Tr.upd-later;
+                    opacity: root.busy ? 0.5 : 1.0;
+                    clicked => {
+                        if (!root.busy) {
+                            UpdateState.dialog-open = false;
+                        }
+                    }
+                }
+                LightButton {
+                    text: root.busy ? Tr.upd-downloading : Tr.upd-now;
+                    clicked => {
+                        if (!root.busy) {
+                            UpdateState.install();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

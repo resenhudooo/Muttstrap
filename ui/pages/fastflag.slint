@@ -1,0 +1,102 @@
+// FastFlag page — vertical rhythm measured from fastflag.png (1920x1080).
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { Prefs } from "../prefs.slint";
+import { Card, PageHeader } from "../controls.slint";
+import { Toggle, NumberField, ComboFace, SettingRow, RowButton, SectionH1, SectionH2, SectionH3 } from "../settings_controls.slint";
+
+export component FastFlagPage inherits VerticalLayout {
+    callback open-editor();
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-fastflag-title;
+        subtitle: Tr.hdr-fastflag-sub;
+    }
+    Rectangle { height: 31px; }
+    RowButton {
+        glyph: "\u{E70F}";
+        title: Tr.hdr-editor-title;
+        subtitle: Tr.hdr-editor-sub;
+        clicked => { root.open-editor(); }
+    }
+    Rectangle { height: 12px; }
+    SettingRow {
+        title: Tr.ff-allow-muttstrap-to-manage-fast;
+        help: "Master switch for flags. ON: Muttstrap writes the flags from these pages (and Auto-run presets) for Roblox. OFF: no flags are written, which is handy to check whether a flag causes a problem. The FPS limit and GPU options are separate and still apply.";
+        description: Tr.ff-turning-off-this-option-will;
+        Toggle { checked <=> Prefs.allow-manage-fast-flags; }
+    }
+    Rectangle { height: 12px; }
+    // two rows sharing one card
+    Rectangle {
+        height: 115px;
+        border-radius: 5px;
+        background: Theme.card;
+        Text { x: 16px; y: 18px; text: Tr.ff-fps-limit; color: Theme.text; font-size: 11px; font-weight: 600; }
+        Text { x: 16px; y: 35px; text: Tr.ff-sets-roblox-s-framerate-limit; color: Theme.text-muted; font-size: 10px; }
+        NumberField { x: parent.width - 116px; y: 13px; value <=> Prefs.fps-limit; }
+        Text { x: 16px; y: 70px; text: Tr.ff-display-fps; color: Theme.text; font-size: 11px; font-weight: 600; }
+        Text { x: 16px; y: 87px; text: Tr.ff-show-in-game-fps-counter; color: Theme.text-muted; font-size: 10px; }
+        Toggle { x: parent.width - 56px; y: 76px; checked <=> Prefs.display-fps; }
+    }
+
+    Rectangle { height: 28px; }
+    SectionH1 { text: Tr.sec-mod-presets; }
+    Rectangle { height: 8px; }
+    SectionH2 { text: Tr.ff-geometry; }
+    Rectangle { height: 8px; }
+    SettingRow {
+        title: Tr.ff-mesh-detail;
+        help: "How detailed 3D shapes look. Lower = blockier but faster on weak PCs.";
+        description: Tr.ff-control-how-detailed-meshes-appear;
+        Toggle { checked <=> Prefs.mesh-detail; }
+    }
+
+    Rectangle { height: 24px; }
+    SectionH3 { text: Tr.c-rendering-and-graphics; }
+    Rectangle { height: 8px; }
+    VerticalLayout {
+        spacing: 12px;
+        SettingRow {
+            title: Tr.ff-anti-aliasing-quality-msaa;
+            help: "Smooths jagged edges. Higher looks nicer but costs FPS. Turn it down on laptops.";
+            control-right: 17px;
+            ComboFace { value <=> Prefs.msaa; options: ["Automatic", "Off", "2x", "4x", "8x"]; }
+        }
+        SettingRow {
+            title: Tr.ff-preserve-rendering-quality-with-display;
+            help: "If Windows display scaling is above 100%, Roblox quietly lowers its picture quality. Turn this ON to keep it sharp.";
+            description: Tr.ff-roblox-reduces-your-rendering-quality;
+            Toggle { checked <=> Prefs.preserve-quality; }
+        }
+        SettingRow {
+            title: Tr.ff-disable-player-shadows;
+            live-only: true;
+            help: "Removes the shadows under characters. Small FPS boost, looks a bit flatter.";
+            description: Tr.ff-disables-character-player-shadow-rendering;
+            Toggle { checked <=> Prefs.disable-shadows; }
+        }
+        SettingRow {
+            title: Tr.ff-disable-post-processing-effects;
+            help: "Turns off bloom, blur and depth-of-field effects. Clearer picture and more FPS.";
+            description: Tr.ff-disables-post-fx-like-bloom;
+            Toggle { checked <=> Prefs.disable-postfx; }
+        }
+        SettingRow {
+            title: Tr.ff-disable-terrain-textures;
+            live-only: true;
+            help: "Makes terrain (grass, rock, sand) plain colours. Big FPS boost on weak PCs.";
+            description: Tr.ff-disables-terrain-material-textures-for;
+            Toggle { checked <=> Prefs.disable-terrain; }
+        }
+        SettingRow {
+            title: Tr.ff-preferred-lighting-technology;
+            help: "Which lighting system Roblox uses. Voxel is the fastest, Future is the prettiest but heaviest. Default lets each game decide.";
+            control-right: 17px;
+            ComboFace { value <=> Prefs.lighting; options: ["Chosen by game", "Voxel", "Future"]; }
+        }
+    }
+}

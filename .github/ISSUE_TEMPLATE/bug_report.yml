@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a bug or crash in Muttstrap
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste `.ROBLOSECURITY` cookies, `roblox-player:` launch links, or personal tokens here.**
+  - type: input
+    id: version
+    attributes:
+      label: Muttstrap Version
+      description: Found in the title bar or About tab (e.g. v1.0.0).
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows Version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Clear steps to trigger the issue.
+      placeholder: |
+        1. Open Muttstrap
+        2. Go to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Log Output (Scrubbed)
+      description: Check the Console tab or `%TEMP%\Muttstrap_runtime.log`. Redact anything personal if needed.
+      render: text

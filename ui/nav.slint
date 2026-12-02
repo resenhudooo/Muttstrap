@@ -1,0 +1,211 @@
+// Left navigation rail. Geometry measured from home.png: rail 280 wide, item pitch 36,
+// active pill x=21 w=247 h=33, 2px white accent bar at x=12, labels at x=44 (x=53 when active).
+import { Theme } from "theme.slint";
+import { Tr } from "i18n.slint";
+import { Glyph } from "controls.slint";
+
+// Nav state shared with Rust: the About tag is shown until About is opened once.
+export global NavState {
+    in-out property <bool> show-click-me: false;
+    // red ping next to Settings: something there needs the user (FFM found, see src/importer.rs)
+    in-out property <bool> settings-alert: false;
+    callback about-opened();
+}
+
+// Flashy "CLICK ME!!" tag. Blinks on a 450ms timer instead of a continuous animation,
+// so it costs two repaints a second, not 60.
+component ClickMeBadge inherits Rectangle {
+    property <bool> flip;
+    width: tag.preferred-width + 14px;
+    height: 17px;
+    border-radius: 8.5px;
+    background: root.flip
+        ? @linear-gradient(90deg, #ff2d95 0%, #ffb800 100%)
+        : @linear-gradient(90deg, #ffb800 0%, #ff2d95 100%);
+    drop-shadow-blur: 7px;
+    drop-shadow-color: root.flip ? #ff2d95a0 : #ffb800a0;
+    tag := Text {
+        width: parent.width;
+        height: parent.height;
+        text: "CLICK ME!!";
+        color: #ffffff;
+        font-size: 9px;
+        font-weight: 800;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    Timer {
+        interval: 450ms;
+        running: true;
+        triggered => { root.flip = !root.flip; }
+    }
+}
+
+// Pinging red dot: a solid dot with a ring that grows and fades (25 small repaints a second, only while shown).
+component PingDot inherits Rectangle {
+    property <float> phase;
+    width: 18px;
+    height: 18px;
+    Rectangle {
+        width: 7px + 11px * root.phase;
+        height: self.width;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        border-radius: self.width / 2;
+        background: #ef4444.with-alpha(0.6 * (1 - root.phase));
+    }
+    Rectangle {
+        x: 5px;
+        y: 5px;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #ef4444;
+        drop-shadow-blur: 5px;
+        drop-shadow-color: #ef4444cc;
+    }
+    Timer {
+        interval: 40ms;
+        running: true;
+        triggered => { root.phase = root.phase >= 1 ? 0 : root.phase + 0.035; }
+    }
+}
+
+component SectionLabel inherits Rectangle {
+    in property <string> text;
+    in property <length> top-gap: 6px;
+    height: root.top-gap + 24px;
+    Text {
+        x: 12px;
+        y: root.top-gap;
+        height: 24px;
+        text: root.text;
+        color: Theme.text-muted;
+        font-size: 10px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> click-me: false;
+    in property <bool> alert: false;
+    callback clicked;
+
+    property <length> shift: root.active ? 9px : 0px;
+    height: 36px;
+
+    // hover / active pill
+    Rectangle {
+        x: root.shift;
+        y: (root.height - 33px) / 2;
+        width: root.width - root.shift;
+        height: 33px;
+        border-radius: 5px;
+        background: root.active ? Theme.pill : (ta.has-hover ? Theme.nav-hover : transparent);
+        animate background { duration: 120ms; }
+    }
+    // active accent bar
+    Rectangle {
+        x: 0px;
+        y: (root.height - 26px) / 2;
+        width: 2px;
+        height: 26px;
+        border-radius: 1px;
+        background: Theme.text;
+        visible: root.active;
+    }
+    HorizontalLayout {
+        x: root.shift + 10px;
+        y: 0px;
+        height: root.height;
+        spacing: 4px;
+        alignment: start;
+        Rectangle {
+            width: 18px;
+            Glyph {
+                y: 1px;
+                width: 18px;
+                height: parent.height;
+                text: root.glyph;
+                font-size: 16.5px;
+                stroke-width: 1.2px;
+                color: root.active ? Theme.text : Theme.text-soft;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.active ? Theme.text : Theme.text-soft;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            stroke: self.color;
+            stroke-width: 0.3px;
+            stroke-style: center;
+        }
+        if root.click-me: VerticalLayout {
+            alignment: center;
+            padding-left: 6px;
+            ClickMeBadge { }
+        }
+        if root.alert: VerticalLayout {
+            alignment: center;
+            padding-left: 4px;
+            PingDot { }
+        }
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component NavRail inherits Rectangle {
+    in property <int> current: 0;
+    callback select(int);
+
+    width: Theme.navrail-w;
+
+    // scrolls when the window is too short for every item (they used to spill under the status footer)
+    nav-fl := Flickable {
+        width: root.width;
+        height: root.height;
+        content-height: nav-col.height;
+    nav-col := VerticalLayout {
+        width: nav-fl.width;
+        height: max(nav-fl.height, self.min-height);
+        padding-top: 9px;
+        padding-bottom: 12px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 0px;
+
+        SectionLabel { text: Tr.sec-play; top-gap: 0px; }
+        NavItem { glyph: "\u{E80F}"; label: Tr.nav-home; active: root.current == 0; clicked => { root.select(0); } }
+        NavItem { glyph: "\u{E719}"; label: Tr.nav-shop; active: root.current == 1; clicked => { root.select(1); } }
+
+        SectionLabel { text: Tr.sec-core; }
+        NavItem { glyph: "\u{E710}"; label: Tr.nav-integrations; active: root.current == 4; clicked => { root.select(4); } }
+        NavItem { glyph: "\u{E774}"; label: Tr.nav-global; active: root.current == 5; clicked => { root.select(5); } }
+        NavItem { glyph: "\u{E90F}"; label: Tr.nav-mods; active: root.current == 6; clicked => { root.select(6); } }
+
+        SectionLabel { text: Tr.sec-configure; }
+        NavItem { glyph: "\u{E7C1}"; label: Tr.nav-fastflag; active: root.current == 7; clicked => { root.select(7); } }
+        NavItem { glyph: "\u{E7FC}"; label: Tr.nav-preset-flags; active: root.current == 2; clicked => { root.select(2); } }
+        NavItem { glyph: "\u{E713}"; label: Tr.nav-fastflag-settings; active: root.current == 8; clicked => { root.select(8); } }
+        NavItem { glyph: "\u{E92E}"; label: Tr.nav-macro; active: root.current == 9; clicked => { root.select(9); } }
+        NavItem { glyph: "\u{E945}"; label: Tr.nav-optimizer; active: root.current == 10; clicked => { root.select(10); } }
+
+        SectionLabel { text: Tr.sec-injection; }
+        NavItem { glyph: "\u{E756}"; label: Tr.nav-console; active: root.current == 11; clicked => { root.select(11); } }
+
+        Rectangle { vertical-stretch: 1; }
+
+        NavItem { glyph: "\u{E790}"; label: Tr.nav-appearance; active: root.current == 12; clicked => { root.select(12); } }
+        NavItem { glyph: "\u{E713}"; label: Tr.nav-settings; active: root.current == 13; alert: NavState.settings-alert; clicked => { root.select(13); } }
+        NavItem { glyph: "\u{E946}"; label: Tr.nav-about; active: root.current == 14; click-me: NavState.show-click-me; clicked => { root.select(14); } }
+    }
+    }
+}

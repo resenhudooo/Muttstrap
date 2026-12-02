@@ -1,0 +1,348 @@
+// Muttstrap main window — frameless shell: background, title bar, nav rail, scrolling page well, footer.
+import { Theme } from "theme.slint";
+export { Theme } from "theme.slint";
+export { Tr, LangPrompt } from "i18n.slint";
+export { NavState } from "nav.slint";
+export { UpdateState } from "update.slint";
+export { OnboardingState } from "onboarding.slint";
+export { AutoSave } from "autosave.slint";
+import { OnboardingDialog, OnboardingState } from "onboarding.slint";
+export { AboutVideo } from "pages/about.slint";
+export { Prefs, GbsPrefs, IntegrationPrefs } from "prefs.slint";
+import { TitleBar, SearchHit, LinksState } from "chrome.slint";
+export { LinksState }
+import { NavRail, NavState } from "nav.slint";
+import { LightButton, DarkButton } from "controls.slint";
+import { LangPrompt } from "i18n.slint";
+import { UpdateDialog, UpdateState } from "update.slint";
+import { FooterBar } from "footer.slint";
+import { HomePage } from "pages/home.slint";
+export { HomeState, HomeAccountItem, HomeFriendItem, HomeSubPlace, HomeGameTile, HomeServerItem, HomeRecentServer } from "pages/home.slint";
+import { ShopPage, ShopState, ShopItem } from "pages/shop.slint";
+export { ShopState, ShopItem } from "pages/shop.slint";
+import { PresetFlagsPage, ActivePresetsStrip, PresetFlagsPrefs } from "pages/presetflags.slint";
+import { IntegrationsPage } from "pages/integrations.slint";
+import { GlobalPage } from "pages/global.slint";
+import { ModsPage, ModsDialog, ModsPrefs } from "pages/mods.slint";
+import { FastFlagSettingsPage } from "pages/fastflagsettings.slint";
+import { MacroPage } from "pages/macro.slint";
+import { OptimizerPage } from "pages/optimizer.slint";
+import { ConsolePage, LogLine, HistoryEntry } from "pages/console.slint";
+export { HistoryEntry }
+import { AppearancePage, AppearanceState } from "pages/appearance.slint";
+export { AppearanceState } from "pages/appearance.slint";
+import { SettingsPage, SettingsBridge, ImportSourceItem } from "pages/settings.slint";
+import { AboutPage, AboutVideo } from "pages/about.slint";
+import { FastFlagPage } from "pages/fastflag.slint";
+import { FastFlagEditorPage, FlagEditorDialog, FlagEditor, FlagBrowser } from "pages/fastflageditor.slint";
+import { VersionsDialog, VersionsManager, VersionProfileRow } from "pages/versions_dialog.slint";
+export { FlagEditor, FlagRow } from "pages/fastflageditor.slint";
+export { VersionsManager, VersionProfileRow }
+export { OptimizerState, TweakItem, TweakPair, CleanupItem } from "pages/optimizer.slint";
+export { MacroState, ComboItem, CustomMacroCard, CustomActionRow } from "pages/macro.slint";
+export { CustomIntegrationRow, IntegrationsExtra } from "pages/integrations.slint";
+export { ModsPrefs } from "pages/mods.slint";
+export { PresetFlagsPrefs, PresetGameRow, PresetVariantRow, MyPresetRow, ActiveChip, EditFlagRow, ImportedSet } from "pages/presetflags.slint";
+export { ConsoleBridge } from "pages/console.slint";
+export { SettingsBridge, ImportSourceItem }
+import { Palette } from "std-widgets.slint";
+export { SearchHit, LogLine }
+export { SplashWindow } from "splash.slint";
+export { InstallerWindow, UninstallWindow } from "installer.slint";
+
+export component AppWindow inherits Window {
+    title: "Muttstrap";
+    icon: @image-url("../assets/muttstrap_icon.png");
+    no-frame: true;
+    resize-border-width: 6px;
+    default-font-family: Theme.font;
+    default-font-size: 12px;
+    preferred-width: 1280px;
+    preferred-height: 800px;
+    min-width: 900px;
+    min-height: 580px;
+    background: Theme.bg-base;
+
+    in-out property <int> current-page: 0;
+    in-out property <bool> show-bg-image: true;
+    // footer status text; status-error turns its dot red
+    in-out property <string> status: "Ready";
+    in-out property <bool> status-error: false;
+    // footer "N flags": what Save would write (set by src/flag_editor.rs)
+    in-out property <int> flag-count: 0;
+    // title-bar search matches (src/search.rs) and Console lines (src/log.rs)
+    in-out property <[SearchHit]> search-hits;
+    in property <[LogLine]> console-log;
+
+    // all wired in main.rs (open-link via src/links.rs)
+    callback save-and-launch();
+    callback save();
+    callback quick-launch();
+    callback open-link(string);
+    callback join-game(string, string);
+    callback search-edited(string);
+    callback console-clear();
+    callback open-mods-folder();
+    callback open-mods-help();
+    callback open-mods-compat();
+
+    // the app is always dark, so std widgets (AboutSlint) and unstyled text use dark-scheme colours
+    init => { Palette.color-scheme = ColorScheme.dark; }
+
+    function open-page(i: int) {
+        if (i == 14 && NavState.show-click-me) {
+            NavState.show-click-me = false;
+            NavState.about-opened();
+        }
+        if (root.current-page == 14 && i != 14) {
+            AboutVideo.pause();
+        }
+        root.current-page = i;
+        fl.content-y = 0px;
+        tb.search-text = "";
+        root.search-hits = [];
+    }
+
+    Image {
+        width: root.width;
+        height: root.height;
+        source: @image-url("../assets/bg.png");
+        image-fit: cover;
+        visible: root.show-bg-image;
+    }
+
+    tb := TitleBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        maximized: root.maximized;
+        minimize => { root.minimized = true; }
+        toggle-maximize => { root.maximized = !root.maximized; }
+        close-window => { root.close(); }
+        quick-launch => { root.quick-launch(); }
+        open-link(which) => { root.open-link(which); }
+        search-edited(query) => { root.search-edited(query); }
+        search-accepted => {
+            if root.search-hits.length > 0 {
+                root.open-page(root.search-hits[0].page);
+            }
+        }
+    }
+
+    NavRail {
+        x: 0px;
+        y: Theme.titlebar-h;
+        height: root.height - Theme.titlebar-h - Theme.footer-h;
+        // the editor (page 15) belongs to FastFlag, so keep that nav entry lit
+        current: root.current-page == 15 ? 7 : root.current-page;
+        select(i) => { root.open-page(i); }
+    }
+
+    // Auto-run presets strip (hidden on Flag Presets itself, which lists them)
+    property <bool> show-strip: root.current-page != 2
+        && (PresetFlagsPrefs.active-global.length + PresetFlagsPrefs.active-game.length) > 0;
+    property <length> strip-h: root.show-strip ? 34px : 0px;
+    if root.show-strip: ActivePresetsStrip {
+        x: Theme.navrail-w;
+        y: Theme.titlebar-h;
+        width: root.width - Theme.navrail-w;
+        open => {
+            PresetFlagsPrefs.selected-tag = "";
+            root.open-page(2);
+        }
+    }
+
+    Rectangle {
+        x: Theme.navrail-w;
+        y: Theme.titlebar-h + root.strip-h;
+        width: root.width - Theme.navrail-w;
+        height: root.height - Theme.titlebar-h - Theme.footer-h - root.strip-h;
+
+        fl := Flickable {
+            width: parent.width;
+            height: parent.height;
+            content-width: self.width;
+            content-height: page.preferred-height + 17px + 24px;
+            page := VerticalLayout {
+                x: Theme.page-pad;
+                y: 17px;
+                width: fl.width - 2 * Theme.page-pad;
+                alignment: start;
+                if root.current-page == 0: HomePage { join-game(g, s) => { root.join-game(g, s); } }
+                if root.current-page == 1: ShopPage { }
+                if root.current-page == 2: PresetFlagsPage { }
+                if root.current-page == 4: IntegrationsPage { }
+                if root.current-page == 5: GlobalPage { }
+                if root.current-page == 6: ModsPage {
+                    open-mods-folder => { root.open-mods-folder(); }
+                    open-help => { root.open-mods-help(); }
+                    open-compat => { root.open-mods-compat(); }
+                }
+                if root.current-page == 7: FastFlagPage {
+                    open-editor => {
+                        root.current-page = 15;
+                        fl.content-y = 0px;
+                    }
+                }
+                if root.current-page == 8: FastFlagSettingsPage { }
+                if root.current-page == 9: MacroPage { }
+                if root.current-page == 10: OptimizerPage { }
+                if root.current-page == 11: ConsolePage {
+                    log: root.console-log;
+                    clear-log => { root.console-clear(); }
+                }
+                if root.current-page == 12: AppearancePage { }
+                if root.current-page == 13: SettingsPage {
+                    open-versions-manager => {
+                        SettingsBridge.open-versions-manager();
+                    }
+                }
+                if root.current-page == 14: AboutPage { open-link(w) => { root.open-link(w); } }
+                // 15 = FastFlag Editor: no nav entry, opened from the FastFlag page
+                if root.current-page == 15: FastFlagEditorPage {
+                    back => {
+                        root.current-page = 7;
+                        fl.content-y = 0px;
+                    }
+                }
+            }
+        }
+
+        // slim draggable scrollbar, 10px in from the window edge so grabbing it never starts a window resize
+        if fl.content-height > fl.height: thumb := Rectangle {
+            x: parent.width - 20px;
+            width: 14px;
+            height: max(36px, fl.height * fl.height / fl.content-height);
+            y: (-fl.content-y) * (fl.height - self.height) / (fl.content-height - fl.height);
+            Rectangle {
+                x: 4px;
+                width: 6px;
+                border-radius: 3px;
+                background: sb.pressed ? #7a7a7e : (sb.has-hover ? #6a6a6e : #4a4a4e);
+            }
+            sb := TouchArea {
+                moved => {
+                    if (self.pressed) {
+                        fl.content-y = -clamp(thumb.y + self.mouse-y - self.pressed-y, 0px, fl.height - thumb.height)
+                            * (fl.content-height - fl.height) / (fl.height - thumb.height);
+                    }
+                }
+            }
+        }
+    }
+
+    FooterBar {
+        x: 0px;
+        y: root.height - Theme.footer-h;
+        width: root.width;
+        status: root.status;
+        error: root.status-error;
+        flag-count: root.flag-count;
+        save-and-launch => { root.save-and-launch(); }
+        save => { root.save(); }
+        close-app => { root.close(); }
+    }
+
+    // editor dialogs sit above everything so the page scroll can't clip them
+    if root.current-page == 15 && FlagEditor.browse-open: FlagBrowser {
+        y: Theme.titlebar-h;
+        width: root.width;
+        height: root.height - Theme.titlebar-h;
+    }
+    if root.current-page == 15 && FlagEditor.dialog != "": FlagEditorDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if root.current-page == 6 && ModsPrefs.dialog != "": ModsDialog {
+        width: root.width;
+        height: root.height;
+    }
+    if VersionsManager.open: VersionsDialog {
+        width: root.width;
+        height: root.height;
+    }
+
+    if UpdateState.dialog-open: UpdateDialog {
+        y: Theme.titlebar-h;
+        width: root.width;
+        height: root.height - Theme.titlebar-h;
+    }
+
+    // first-run language prompt (switched to the Windows language; keep it or go back to English)
+    if LangPrompt.visible: Rectangle {
+        y: Theme.titlebar-h;
+        width: root.width;
+        height: root.height - Theme.titlebar-h;
+        background: #000000a8;
+        WindowMoveArea { width: parent.width; height: parent.height; }
+        Rectangle {
+            width: 440px;
+            height: lp-col.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Theme.card-border;
+            background: Theme.card;
+            lp-col := VerticalLayout {
+                padding: 22px;
+                spacing: 10px;
+                Text { text: LangPrompt.title; color: Theme.text; font-size: 16px; font-weight: 700; wrap: word-wrap; }
+                Text { text: LangPrompt.body; color: Theme.text-muted; font-size: 12px; wrap: word-wrap; }
+                Rectangle { height: 6px; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    // stays English on purpose so English speakers can always find it
+                    DarkButton {
+                        text: "Switch to English";
+                        clicked => { LangPrompt.visible = false; LangPrompt.english(); }
+                    }
+                    LightButton {
+                        text: LangPrompt.keep-label;
+                        clicked => { LangPrompt.visible = false; LangPrompt.keep(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // first-start popups (welcome, then "FFM is on this PC"); wait for the language prompt to be answered
+    if OnboardingState.step != 0 && !LangPrompt.visible: OnboardingDialog {
+        y: Theme.titlebar-h;
+        width: root.width;
+        height: root.height - Theme.titlebar-h;
+        open-link(w) => { root.open-link(w); }
+        open-settings => { root.open-page(13); }
+    }
+
+    // search matches, drawn last so they sit over the page; same width as the search box
+    if tb.search-text != "" && root.search-hits.length > 0: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: 47px;
+        width: 360px;
+        height: hit-list.preferred-height;
+        border-radius: 6px;
+        background: Theme.search-bg;
+        border-width: 1px;
+        border-color: Theme.search-border;
+        hit-list := VerticalLayout {
+            padding: 4px;
+            alignment: start;
+            for hit in root.search-hits: Rectangle {
+                height: 28px;
+                border-radius: 4px;
+                background: ha.has-hover ? Theme.chrome-hover : transparent;
+                Text {
+                    x: 31px;
+                    height: parent.height;
+                    text: hit.label;
+                    color: Theme.text;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                ha := TouchArea { clicked => { root.open-page(hit.page); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,234 @@
+// Settings-page building blocks (FastFlag, FastFlag Settings, Global, Optimizer, Integrations, ...).
+// Standard row layout: 59px rows (64px single-line), 12px gaps.
+import { Theme } from "theme.slint";
+import { AutoSave } from "autosave.slint";
+import { Glyph, HelpTip, LiveBadge } from "controls.slint";
+
+// Inverted switch: ON = light track + dark thumb, OFF = outline + light thumb.
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    background: root.checked ? #e6ebef : (ta.has-hover ? #353535 : #2d2d2d);
+    border-color: root.checked ? #f4f6f8 : #cdcdcd;
+    animate background, border-color { duration: 120ms; }
+    Rectangle {
+        x: root.checked ? root.width - 16px : 4px;
+        y: 4px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.checked ? #394047 : #cfcfcf;
+        animate x { duration: 140ms; easing: ease-out; }
+        animate background { duration: 120ms; }
+    }
+    ta := TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+            AutoSave.poke();
+        }
+    }
+}
+
+export component NumberField inherits Rectangle {
+    in-out property <string> value;
+    callback edited(string);
+    width: 100px;
+    height: 40px;
+    border-radius: 4px;
+    background: #252525;
+    border-width: 1px;
+    border-color: ti.has-focus ? #5a5a5a : #353535;
+    ti := TextInput {
+        width: root.width;
+        height: root.height;
+        text <=> root.value;
+        color: Theme.text;
+        font-size: 10.5px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: number;
+        edited => {
+            root.edited(self.text);
+            AutoSave.poke();
+        }
+    }
+}
+
+// Combobox: face + dropdown list (combo.popup #484848, item hover #565656).
+export component ComboFace inherits Rectangle {
+    in-out property <string> value;
+    in property <[string]> options;
+    in property <length> chevron-inset: 22px;
+    in property <length> chevron-size: 10px;
+    in property <length> chevron-dy: 0px;
+    callback selected(string);
+    width: 198px;
+    height: 34px;
+    border-radius: 4px;
+    background: ta.has-hover ? #4e4e4e : Theme.dropdown;
+    border-width: 1px;
+    border-color: #3a3a3a;
+    Text {
+        x: 12px;
+        height: root.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+    }
+    Text {
+        x: root.width - root.chevron-inset;
+        y: root.chevron-dy;
+        height: root.height;
+        text: "▼";
+        color: Theme.text-muted;
+        font-size: root.chevron-size;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => {
+            if root.options.length > 0 { popup.show(); }
+        }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 2px;
+        width: root.width;
+        height: root.options.length * 28px + 8px;
+        Rectangle {
+            background: Theme.combo-popup;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            VerticalLayout {
+                padding: 4px;
+                for opt in root.options: Rectangle {
+                    height: 28px;
+                    border-radius: 3px;
+                    background: ia.has-hover ? #565656 : (opt == root.value ? #ffffff10 : transparent);
+                    Text {
+                        x: 8px;
+                        height: parent.height;
+                        text: opt;
+                        color: Theme.text;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    ia := TouchArea {
+                        clicked => {
+                            root.value = opt;
+                            root.selected(opt);
+                            AutoSave.poke();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// One settings row card: title (+ optional description) left, control slot right.
+export component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    // plain-words explanation shown by the "?" next to the title ("" = no bubble)
+    in property <string> help: "";
+    // writes a flag Roblox ignores in its settings file: shows the LIVE ONLY pill
+    in property <bool> live-only: false;
+    in property <length> control-right: 16px;
+    height: root.description == "" ? 64px : 59px;
+    border-radius: 5px;
+    background: Theme.card;
+    title-t := Text {
+        x: 16px;
+        y: root.description == "" ? (root.height - self.height) / 2 - 1px : 14px;
+        text: root.title;
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: 600;
+    }
+    if root.help != "": HelpTip {
+        x: title-t.x + title-t.preferred-width + 7px;
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+        text: root.help;
+    }
+    if root.live-only: LiveBadge {
+        x: title-t.x + title-t.preferred-width + (root.help != "" ? 30px : 8px);
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+    }
+    if root.description != "": Text {
+        x: 16px;
+        y: 31px;
+        text: root.description;
+        color: Theme.text-muted;
+        font-size: 10px;
+    }
+    // control slot, centred and snapped to whole pixels (odd row heights would land on .5 and blur 1px lines)
+    slot := HorizontalLayout {
+        x: 0px;
+        width: root.width - root.control-right;
+        height: self.preferred-height;
+        y: Math.round((root.height - self.height) / 2px) * 1px;
+        alignment: end;
+        @children
+    }
+}
+
+// Large tappable row (e.g. "FastFlag Editor"): icon, title + subtitle, trailing chevron.
+export component RowButton inherits Rectangle {
+    in property <string> glyph;
+    in property <string> title;
+    in property <string> subtitle;
+    callback clicked;
+    height: 71px;
+    border-radius: 5px;
+    background: ta.pressed ? #2a2a2af0 : (ta.has-hover ? #323234f0 : Theme.card);
+    animate background { duration: 110ms; }
+    Glyph {
+        x: 16px;
+        y: (root.height - 24px) / 2 + 1px;
+        width: 24px;
+        height: 24px;
+        text: root.glyph;
+        font-size: 21px;
+        stroke-width: 0.9px;
+    }
+    Text { x: 54px; y: 17px; text: root.title; color: Theme.text; font-size: 13px; font-weight: 600; }
+    Text { x: 54px; y: 39px; text: root.subtitle; color: Theme.text-muted; font-size: 10px; }
+    Glyph {
+        x: root.width - 30px;
+        y: 0px;
+        width: 14px;
+        height: root.height;
+        text: "\u{E76C}";
+        font-size: 12px;
+        stroke-width: 0.5px;
+        color: Theme.text-muted;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SectionH1 inherits Text {
+    color: Theme.text;
+    font-size: 20px;
+}
+
+export component SectionH2 inherits Text {
+    color: Theme.text;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+export component SectionH3 inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    font-weight: 600;
+}

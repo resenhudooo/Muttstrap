@@ -1,0 +1,691 @@
+// FastFlag Editor page with FFM flag API badges and conflict inspector.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { Glyph, PageHeader, LightButton, DarkButton } from "../controls.slint";
+
+export struct FlagRow {
+    name: string,
+    value: string,
+    live-value: string,
+    badge: string,
+    known: bool,
+    apply-tier: int, // 0 = Available, 1 = Live Only, 2 = Unknown
+    shadowed: bool,
+    conflict: string,
+    origin: string,  // "" = Muttstrap, "FFM" = FFM-only, "FFM+" = merged FFM won, "LOCAL+" = merged Muttstrap won
+    deletable: bool,
+}
+
+// Editor state shared with src/flag_editor.rs and src/known_flags.rs.
+export global FlagEditor {
+    in-out property <[FlagRow]> all;      // Muttstrap's own editable list, file order
+    in-out property <[FlagRow]> rows;     // visible rows (may include FFM companion flags) filtered by search + filter-mode
+    in-out property <string> target-mode: "player"; // "player" | "studio"
+    in-out property <string> search;
+    in-out property <int> filter-mode: 0; // 0 = All, 1 = Available, 2 = Live Only, 3 = Unknown, 4 = FFM, 5 = Overridden
+    in-out property <bool> has-ffm-merge: false;
+    in-out property <bool> dirty;         // changed since load -> Save writes fastflags.json
+    in-out property <string> load-error;  // fastflags.json existed but could not be read or parsed
+    in-out property <string> inspector-status: "";
+    // open dialog: "" none, "add", "edit", "import", "export", "export-merged"
+    in-out property <string> dialog;
+    in-out property <string> d-name;
+    in-out property <string> d-value;
+    in-out property <string> d-text;
+    in-out property <string> d-error;
+    // "Browse all flags" (src/known_flags.rs fills the results)
+    in-out property <bool> browse-open: false;
+    in-out property <string> browse-query;
+    in-out property <[string]> browse-results;
+    in-out property <int> browse-total;
+    in-out property <string> browse-note;
+    callback browse-search();
+    callback browse-copy(string);
+    // each returns "" on success, else the message for the dialog
+    callback submit-flag(string, string) -> string;
+    callback import-json(string) -> string;
+    callback delete-flag(string);
+    callback export-json() -> string;
+    callback export-merged() -> string;
+    callback search-changed();
+    callback refresh-known-flags();
+    callback switch-target-mode(string);
+
+    public function open(which: string) {
+        self.d-name = "";
+        self.d-value = "";
+        self.d-text = which == "export" ? self.export-json()
+            : which == "export-merged" ? self.export-merged() : "";
+        self.d-error = "";
+        self.dialog = which;
+    }
+}
+
+// Small glyph button for row actions; `danger` turns it red on hover (delete).
+component IconButton inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+    opacity: root.enabled ? 1.0 : 0.35;
+    background: root.enabled && ta.has-hover ? #ffffff10 : transparent;
+    Glyph {
+        text: root.glyph;
+        font-size: 13px;
+        stroke-width: 0px;
+        color: root.enabled && ta.has-hover ? (root.danger ? Theme.danger : Theme.text) : Theme.text-muted;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component BadgePill inherits Rectangle {
+    in property <string> label;
+    in property <color> bg;
+    in property <color> fg;
+    width: txt.preferred-width + 12px;
+    height: 18px;
+    border-radius: 4px;
+    background: root.bg;
+    txt := Text {
+        text: root.label;
+        color: root.fg;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Labelled one-line input used by the Add / Edit dialog.
+component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> read-only;
+    in-out property <string> text;
+    callback accepted();
+    spacing: 6px;
+    alignment: start;
+    Text { text: root.label; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+    Rectangle {
+        height: 34px;
+        border-radius: 4px;
+        background: Theme.search-bg;
+        border-width: 1px;
+        border-color: ti.has-focus ? #6a6a6a : Theme.dark-btn-border;
+        ti := TextInput {
+            x: 10px;
+            width: parent.width - 20px;
+            text <=> root.text;
+            read-only: root.read-only;
+            color: root.read-only ? Theme.text-muted : Theme.text;
+            font-family: Theme.mono;
+            font-size: 12px;
+            vertical-alignment: center;
+            single-line: true;
+            accepted => { root.accepted(); }
+        }
+        Text {
+            x: 10px;
+            text: root.placeholder;
+            color: Theme.text-dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            visible: root.text == "";
+        }
+    }
+}
+
+export component FastFlagEditorPage inherits VerticalLayout {
+    callback back();
+    spacing: 0px;
+    alignment: start;
+
+    HorizontalLayout {
+        alignment: start;
+        Rectangle {
+            width: bt.preferred-width;
+            height: bt.preferred-height;
+            bt := Text {
+                text: "‹  " + Tr.nav-fastflag;
+                color: ba.has-hover ? Theme.text : Theme.text-muted;
+                font-size: 12px;
+            }
+            ba := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.back(); }
+            }
+        }
+    }
+    Rectangle { height: 6px; }
+    Rectangle {
+        height: ph.preferred-height;
+        ph := PageHeader {
+            width: parent.width;
+            title: Tr.hdr-editor-title;
+            subtitle: Tr.hdr-editor-sub;
+        }
+        // top-right: search every flag in this Roblox version, copy a name or add it here
+        LightButton {
+            x: parent.width - self.width;
+            y: 2px;
+            width: 170px;
+            text: "Browse all flags";
+            clicked => {
+                FlagEditor.browse-note = "";
+                FlagEditor.browse-open = true;
+                FlagEditor.browse-search();
+            }
+        }
+    }
+    Rectangle { height: 20px; }
+
+    HorizontalLayout {
+        height: 34px;
+        spacing: 8px;
+        alignment: stretch;
+        Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 6px;
+            background: Theme.search-bg;
+            border-width: 1px;
+            border-color: si.has-focus ? #6a6a6a : Theme.search-border;
+            Glyph { x: 10px; width: 18px; text: "\u{E721}"; font-size: 13px; color: #c8c8c8; stroke-width: 0px; }
+            si := TextInput {
+                x: 35px;
+                width: parent.width - 45px;
+                text <=> FlagEditor.search;
+                color: Theme.text;
+                font-size: 12px;
+                vertical-alignment: center;
+                single-line: true;
+                edited => { FlagEditor.search-changed(); }
+            }
+            Text {
+                x: 35px;
+                text: Tr.ffe-search-flags;
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                visible: FlagEditor.search == "";
+            }
+        }
+        LightButton { horizontal-stretch: 0; text: Tr.btn-add-flag; clicked => { FlagEditor.open("add"); } }
+        DarkButton { horizontal-stretch: 0; text: Tr.btn-import-json; clicked => { FlagEditor.open("import"); } }
+        DarkButton { horizontal-stretch: 0; text: Tr.btn-export-json; clicked => { FlagEditor.open("export"); } }
+        if FlagEditor.has-ffm-merge && FlagEditor.target-mode == "player": DarkButton { horizontal-stretch: 0; text: Tr.ffe-export-merged; clicked => { FlagEditor.open("export-merged"); } }
+    }
+    Rectangle { height: 8px; }
+
+    // Hybrid Apply-Path Filter + Player/Studio Target + Inspector strip
+    HorizontalLayout {
+        height: 28px;
+        spacing: 6px;
+        for tpair in [
+            { id: "player", label: Tr.ffe-player },
+            { id: "studio", label: Tr.ffe-studio },
+        ]: Rectangle {
+            width: ttxt.preferred-width + 14px;
+            height: 24px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: FlagEditor.target-mode == tpair.id ? #00d4aa : Theme.dark-btn-border;
+            background: FlagEditor.target-mode == tpair.id ? #134e4a : (tta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+            ttxt := Text {
+                text: tpair.label;
+                color: FlagEditor.target-mode == tpair.id ? #5eead4 : Theme.text-soft;
+                font-size: 10.5px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            tta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { FlagEditor.switch-target-mode(tpair.id); }
+            }
+        }
+        Rectangle { width: 1px; height: 18px; background: Theme.divider; }
+        for fpair in [
+            { id: 0, label: Tr.c-all },
+            { id: 1, label: Tr.ffe-available },
+            { id: 2, label: Tr.ffe-live-only },
+            { id: 3, label: Tr.ffe-unknown },
+            { id: 4, label: "FFM" },
+            { id: 5, label: Tr.ffe-overridden },
+        ]: Rectangle {
+            width: ftxt.preferred-width + 16px;
+            height: 24px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: FlagEditor.filter-mode == fpair.id ? Theme.play : Theme.dark-btn-border;
+            background: FlagEditor.filter-mode == fpair.id ? #24335c : (fta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn);
+            ftxt := Text {
+                text: fpair.label;
+                color: Theme.text;
+                font-size: 10.5px;
+                font-weight: FlagEditor.filter-mode == fpair.id ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            fta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    FlagEditor.filter-mode = fpair.id;
+                    FlagEditor.search-changed();
+                }
+            }
+        }
+        Text {
+            text: FlagEditor.inspector-status != "" ? FlagEditor.inspector-status : Tr.ffe-hybrid-fastflag-inspector-ready;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        Rectangle {
+            width: rl.preferred-width + 18px;
+            height: 24px;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: Theme.dark-btn-border;
+            background: rta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn;
+            rl := Text {
+                text: Tr.ffe-refresh-flags;
+                color: Theme.text-soft;
+                font-size: 10.5px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            rta := TouchArea {
+                clicked => { FlagEditor.refresh-known-flags(); }
+            }
+        }
+    }
+    Rectangle { height: 8px; }
+
+    Rectangle {
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        VerticalLayout {
+            alignment: start;
+            padding-bottom: 4px;
+            Rectangle {
+                height: 34px;
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 12px;
+                    Text { preferred-width: 0px; horizontal-stretch: 48; text: Tr.ffe-name; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { preferred-width: 0px; horizontal-stretch: 28; text: Tr.ffe-value; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { width: 120px; text: Tr.ffe-status; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { width: 64px; }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
+            }
+            if FlagEditor.rows.length == 0: Text {
+                height: 72px;
+                text: FlagEditor.load-error != "" ? FlagEditor.load-error : FlagEditor.all.length == 0 ? Tr.ffe-no-flags-yet-add-one : Tr.ffe-no-flags-match-your-search;
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            for row in FlagEditor.rows: Rectangle {
+                height: row.shadowed ? 48px : 34px;
+                background: ra.has-hover ? #ffffff0c : transparent;
+                ra := TouchArea { }
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    alignment: center;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 12px;
+                        Text { preferred-width: 0px; horizontal-stretch: 48; text: row.name; color: Theme.text; font-family: Theme.mono; font-size: 13px; vertical-alignment: center; overflow: elide; }
+                        Text {
+                            preferred-width: 0px;
+                            horizontal-stretch: 28;
+                            text: row.live-value != "" ? (row.value + Tr.ffe-live + row.live-value + "]") : row.value;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        HorizontalLayout {
+                            width: 120px;
+                            spacing: 4px;
+                            alignment: start;
+                            if row.origin != "": VerticalLayout {
+                                alignment: center;
+                                BadgePill {
+                                    label: row.origin;
+                                    bg: #134e4a;
+                                    fg: #5eead4;
+                                }
+                            }
+                            if row.badge != "": VerticalLayout {
+                                alignment: center;
+                                BadgePill {
+                                    label: row.badge;
+                                    bg: row.apply-tier == 0 ? #14532d : (row.apply-tier == 1 ? #1e3a5f : #78350f);
+                                    fg: row.apply-tier == 0 ? #86efac : (row.apply-tier == 1 ? #93c5fd : #fde68a);
+                                }
+                            }
+                            if row.shadowed: VerticalLayout {
+                                alignment: center;
+                                BadgePill {
+                                    label: Tr.ffe-overridden;
+                                    bg: #7f1d1d;
+                                    fg: #fca5a5;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            width: 64px;
+                            spacing: 8px;
+                            alignment: end;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    glyph: "\u{E70F}";
+                                    clicked => {
+                                        FlagEditor.open("edit");
+                                        FlagEditor.d-name = row.name;
+                                        FlagEditor.d-value = row.value;
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    glyph: "\u{E74D}";
+                                    danger: true;
+                                    enabled: row.deletable;
+                                    clicked => { FlagEditor.delete-flag(row.name); }
+                                }
+                            }
+                        }
+                    }
+                    if row.shadowed: Text {
+                        text: row.conflict;
+                        color: #fca5a5;
+                        font-size: 10px;
+                        overflow: elide;
+                    }
+                }
+                Rectangle { y: parent.height - 1px; x: 16px; width: parent.width - 32px; height: 1px; background: #3a3a3a60; }
+            }
+        }
+    }
+}
+
+component DialogButtons inherits HorizontalLayout {
+    in property <string> primary;
+    in property <string> cancel: "Cancel";
+    callback accept();
+    spacing: 8px;
+    alignment: end;
+    LightButton { text: root.primary; clicked => { root.accept(); } }
+    DarkButton { text: root.cancel; clicked => { FlagEditor.dialog = ""; } }
+}
+
+component ErrorText inherits Text {
+    color: Theme.danger;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+export component FlagEditorDialog inherits Rectangle {
+    property <bool> is-flag: FlagEditor.dialog == "add" || FlagEditor.dialog == "edit";
+    background: #000000a0;
+    TouchArea { }
+
+    Rectangle {
+        width: max(440px, root.width * 0.4);
+        height: body.preferred-height;
+        border-radius: 6px;
+        background: #2d2d2d;
+        border-width: 1px;
+        border-color: Theme.dark-btn-border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000080;
+        body := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+            Text {
+                text: FlagEditor.dialog == "add" ? Tr.btn-add-flag
+                    : FlagEditor.dialog == "edit" ? Tr.ffe-edit-flag
+                    : FlagEditor.dialog == "import" ? Tr.btn-import-json
+                    : FlagEditor.dialog == "export-merged" ? Tr.ffe-export-merged-json-muttstrap-ffm
+                    : Tr.btn-export-json;
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            if root.is-flag: VerticalLayout {
+                spacing: 14px;
+                function submit() {
+                    FlagEditor.d-error = FlagEditor.submit-flag(FlagEditor.d-name, FlagEditor.d-value);
+                    if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
+                }
+                Field {
+                    label: Tr.ffe-flag-name;
+                    placeholder: "FFlagExample";
+                    read-only: FlagEditor.dialog == "edit";
+                    text <=> FlagEditor.d-name;
+                    accepted => { parent.submit(); }
+                }
+                Field {
+                    label: Tr.ffe-value;
+                    placeholder: "True";
+                    text <=> FlagEditor.d-value;
+                    accepted => { parent.submit(); }
+                }
+                if FlagEditor.d-error != "": ErrorText { text: FlagEditor.d-error; }
+                DialogButtons {
+                    primary: FlagEditor.dialog == "add" ? Tr.c-add : Tr.btn-save;
+                    accept => { parent.submit(); }
+                }
+            }
+            if !root.is-flag: VerticalLayout {
+                spacing: 14px;
+                Text {
+                    text: FlagEditor.dialog == "import"
+                        ? Tr.ffe-paste-a-json-object-of
+                        : Tr.ffe-your-flags-as-json-copy;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    height: 260px;
+                    border-radius: 4px;
+                    background: Theme.search-bg;
+                    border-width: 1px;
+                    border-color: Theme.dark-btn-border;
+                    clip: true;
+                    Flickable {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        content-height: max(self.height, jt.preferred-height);
+                        jt := TextInput {
+                            width: parent.width;
+                            text <=> FlagEditor.d-text;
+                            read-only: FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged";
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-soft;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                        }
+                    }
+                }
+                if FlagEditor.d-error != "": ErrorText { text: FlagEditor.d-error; }
+                DialogButtons {
+                    primary: FlagEditor.dialog == "import" ? Tr.ffe-import : Tr.c-copy;
+                    cancel: (FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged") ? Tr.btn-close : Tr.btn-cancel;
+                    accept => {
+                        if FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged" {
+                            jt.select-all();
+                            jt.copy();
+                        } else {
+                            FlagEditor.d-error = FlagEditor.import-json(FlagEditor.d-text);
+                            if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// "Browse all flags": search every flag Roblox has in this version, copy a name or add it to the editor.
+export component FlagBrowser inherits Rectangle {
+    background: #000000b0;
+    WindowMoveArea { width: parent.width; height: parent.height; }
+    card := Rectangle {
+        width: min(720px, parent.width - 32px);
+        height: min(640px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        background: #232327f7;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #000000aa;
+        clip: true;
+        WindowMoveArea { width: parent.width; height: parent.height; }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text { text: "Browse all flags"; color: Theme.text; font-size: 17px; font-weight: 700; }
+                    Text {
+                        text: FlagEditor.browse-total + " match" + (FlagEditor.browse-total == 1 ? "" : "es") + (FlagEditor.browse-total > FlagEditor.browse-results.length ? "  ·  showing the first " + FlagEditor.browse-results.length + ", type more to narrow it down" : "");
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 30px;
+                        height: 30px;
+                        border-radius: 6px;
+                        background: cx.has-hover ? #ffffff14 : transparent;
+                        Glyph { width: parent.width; height: parent.height; text: "\u{E711}"; font-size: 12px; stroke-width: 0px; color: cx.has-hover ? Theme.text : Theme.text-muted; }
+                        cx := TouchArea { mouse-cursor: pointer; clicked => { FlagEditor.browse-open = false; } }
+                    }
+                }
+            }
+            Rectangle {
+                height: 36px;
+                border-radius: 6px;
+                background: Theme.search-bg;
+                border-width: 1px;
+                border-color: bq.has-focus ? #1084d7 : Theme.search-border;
+                Glyph { x: 10px; width: 18px; text: "\u{E721}"; font-size: 13px; color: #c8c8c8; stroke-width: 0px; }
+                bq := TextInput {
+                    x: 35px;
+                    width: parent.width - 45px;
+                    text <=> FlagEditor.browse-query;
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    edited => { FlagEditor.browse-search(); }
+                }
+                if FlagEditor.browse-query == "": Text {
+                    x: 35px;
+                    height: parent.height;
+                    text: "Type part of a name, e.g. shadow, fps, texture, DFInt...";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+            }
+            if FlagEditor.browse-note != "": Text {
+                text: FlagEditor.browse-note;
+                color: #86efac;
+                font-size: 11px;
+                overflow: elide;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 6px;
+                background: #00000030;
+                clip: true;
+                bl := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: FlagEditor.browse-results.length * 38px + 8px;
+                    VerticalLayout {
+                    for name in FlagEditor.browse-results: Rectangle {
+                        height: 38px;
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: name;
+                                color: Theme.text;
+                                font-family: Theme.mono;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                DarkButton {
+                                    height: 28px;
+                                    text: "Copy";
+                                    clicked => { FlagEditor.browse-copy(name); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                LightButton {
+                                    height: 28px;
+                                    text: "+ Add";
+                                    clicked => {
+                                        FlagEditor.browse-open = false;
+                                        FlagEditor.open("add");
+                                        FlagEditor.d-name = name;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { y: parent.height - 1px; height: 1px; background: #ffffff0a; }
+                    }
+                    }
+                }
+            }
+            Text {
+                text: "Copy puts the name on your clipboard. + Add opens Add Flag with the name filled in; type the value (True / False / a number) and press Add.";
+                color: Theme.text-dim;
+                font-size: 10.5px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

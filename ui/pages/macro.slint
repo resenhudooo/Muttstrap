@@ -1,0 +1,801 @@
+// Macro page — 4 unlocked foreground-only Win32 game profiles (zero paywalls, zero screen reading).
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader, DarkButton, LightButton, HelpTip } from "../controls.slint";
+import { ComboFace } from "../settings_controls.slint";
+
+export struct ComboItem {
+    id: string,
+    name: string,
+    hotkey: string,
+    script: string,
+}
+
+// a user-made macro card (src/custom_macros.rs)
+export struct CustomMacroCard {
+    id: string,
+    name: string,
+    color: color,
+    has-image: bool,
+    image: image,
+    letter: string,
+    action-count: int,
+}
+
+export struct CustomActionRow {
+    id: string,
+    name: string,
+    hotkey: string,
+    mode: string,
+    script: string,
+}
+
+export global MacroState {
+    in-out property <int> selected-game: 0;
+    in-out property <string> active-game: "";
+    in-out property <string> status-text: "Macro OFF — select a game card and turn ON.";
+    in-out property <bool> status-error: false;
+
+    // 0: Volleyball 4.2
+    in-out property <string> vb-hotkey: "Q";
+    in-out property <string> vb-delay-ms: "50";
+    in-out property <string> vb-count: "10";
+
+    // 1: The Strongest Battlegrounds
+    in-out property <[ComboItem]> tsb-combos;
+    in-out property <string> new-combo-name: "";
+    in-out property <string> new-combo-hotkey: "";
+    in-out property <string> new-combo-script: "";
+
+    // 2: Blade Ball (foreground-only KPS clicker/key-tapper 1..=100 KPS, zero screen reading)
+    in-out property <string> bb-kps: "20";
+    in-out property <string> bb-activation-mode: "Toggle";
+    in-out property <string> bb-action-kind: "Mouse";
+    in-out property <string> bb-activation-hotkey: "F6";
+    in-out property <string> bb-action-key: "F";
+
+    // 3: Blox Fruits (safe key-chord / skill hotkeys ONLY)
+    in-out property <string> bf-sanguine-hotkey: "";
+    in-out property <string> bf-xz-hotkey: "";
+    in-out property <string> bf-race-hotkey: "";
+    in-out property <string> bf-fskill-hotkey: "";
+    in-out property <string> bf-fruit-key: "3";
+    in-out property <string> bf-skill-key: "F";
+    in-out property <string> bf-fskill-delay: "35";
+
+    // user-made macros: cards 4.. (selected-game 4 + i), editor fields for the selected one
+    in-out property <[CustomMacroCard]> customs;
+    in-out property <string> c-name;
+    in-out property <color> c-color: #00bcff;
+    in-out property <bool> c-has-image;
+    in-out property <[CustomActionRow]> c-actions;
+    in-out property <string> c-new-name;
+    in-out property <string> c-new-hotkey;
+    in-out property <string> c-new-mode: "Once";
+    in-out property <string> c-new-script;
+    in-out property <bool> guide-open: false;
+
+    callback create-custom();
+    callback save-custom-meta();
+    callback pick-custom-image();
+    callback clear-custom-image();
+    callback add-custom-action(string, string, string, string);
+    callback update-custom-action(string, string, string, string, string);
+    callback delete-custom-action(string);
+    callback delete-custom();
+    callback export-custom();
+    callback import-custom();
+
+    callback select-game(int);
+    callback toggle-game(int);
+    callback save-config();
+    callback update-tsb-combo(string, string, string);
+    callback add-tsb-combo(string, string, string);
+    callback delete-tsb-combo(string);
+}
+
+component SmallInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    height: 30px;
+    border-radius: 4px;
+    background: #222224;
+    border-width: 1px;
+    border-color: ti.has-focus ? #00bcff : #3a3a3f;
+    ti := TextInput {
+        x: 8px;
+        width: root.width - 16px;
+        height: root.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+    }
+    if root.text == "" && root.placeholder != "": Text {
+        x: 8px;
+        height: root.height;
+        text: root.placeholder;
+        color: Theme.text-dim;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+}
+
+component ConfigRow inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: "";
+    height: 44px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: root.label; color: Theme.text; font-size: 12px; font-weight: 600; }
+            if root.hint != "": Text { text: root.hint; color: Theme.text-muted; font-size: 10px; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            @children
+        }
+    }
+}
+
+component TsbComboRow inherits Rectangle {
+    in property <ComboItem> combo;
+    property <string> hk: root.combo.hotkey;
+    property <string> scr: root.combo.script;
+    height: 42px;
+    border-radius: 4px;
+    background: #232326;
+    border-width: 1px;
+    border-color: #343438;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            width: 150px;
+            text: root.combo.name;
+            color: Theme.text;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        VerticalLayout {
+            alignment: center;
+            SmallInput { width: 92px; text <=> root.hk; placeholder: Tr.mac-hotkey; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            SmallInput { text <=> root.scr; placeholder: "ds t1 w100 tq,40 us"; }
+        }
+        VerticalLayout {
+            alignment: center;
+            DarkButton {
+                text: Tr.btn-apply;
+                height: 28px;
+                clicked => { MacroState.update-tsb-combo(root.combo.id, root.hk, root.scr); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            DarkButton {
+                text: Tr.mac-del;
+                height: 28px;
+                clicked => { MacroState.delete-tsb-combo(root.combo.id); }
+            }
+        }
+    }
+}
+
+component CustomActionLine inherits Rectangle {
+    in property <CustomActionRow> item;
+    property <string> nm: root.item.name;
+    property <string> hk: root.item.hotkey;
+    property <string> md: root.item.mode;
+    property <string> scr: root.item.script;
+    height: 42px;
+    border-radius: 4px;
+    background: #232326;
+    border-width: 1px;
+    border-color: #343438;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> root.nm; placeholder: "Name"; } }
+        VerticalLayout { alignment: center; SmallInput { width: 84px; text <=> root.hk; placeholder: "Hotkey"; } }
+        VerticalLayout {
+            alignment: center;
+            ComboFace { width: 92px; height: 30px; value <=> root.md; options: ["Once", "Hold", "Toggle"]; }
+        }
+        VerticalLayout { alignment: center; horizontal-stretch: 1; SmallInput { text <=> root.scr; placeholder: "tq,40 w60 te"; } }
+        VerticalLayout {
+            alignment: center;
+            DarkButton {
+                text: Tr.btn-apply;
+                height: 28px;
+                clicked => { MacroState.update-custom-action(root.item.id, root.nm, root.hk, root.md, root.scr); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            DarkButton {
+                text: Tr.mac-del;
+                height: 28px;
+                clicked => { MacroState.delete-custom-action(root.item.id); }
+            }
+        }
+    }
+}
+
+// Step-by-step macro guide (Macro page, "How to make a macro").
+component GuideH inherits Text {
+    color: Theme.text;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+component GuideP inherits Text {
+    color: Theme.text-soft;
+    font-size: 11.5px;
+    wrap: word-wrap;
+}
+
+component GuideStep inherits HorizontalLayout {
+    in property <string> n;
+    in property <string> text;
+    spacing: 10px;
+    alignment: start;
+    VerticalLayout {
+        alignment: start;
+        Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: 11px;
+            background: #00bcff26;
+            border-width: 1px;
+            border-color: #00bcff88;
+            Text { width: parent.width; height: parent.height; text: root.n; color: #ffffff; font-size: 10.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    Text { horizontal-stretch: 1; text: root.text; color: Theme.text-soft; font-size: 11.5px; wrap: word-wrap; vertical-alignment: center; }
+}
+
+// one row of the script-words table: the word, what it does, an example
+component GuideWord inherits Rectangle {
+    in property <string> word;
+    in property <string> meaning;
+    in property <string> example;
+    height: max(32px, gw-m.preferred-height + 12px);
+    border-radius: 4px;
+    background: #ffffff06;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        Text { width: 92px; text: root.word; color: #7dd3fc; font-size: 11.5px; font-family: Theme.mono; font-weight: 700; vertical-alignment: center; }
+        gw-m := Text { horizontal-stretch: 1; text: root.meaning; color: Theme.text-soft; font-size: 11px; wrap: word-wrap; vertical-alignment: center; }
+        Text { width: 150px; text: root.example; color: #fde68a; font-size: 11px; font-family: Theme.mono; vertical-alignment: center; overflow: elide; }
+    }
+}
+
+component GuideRecipe inherits Rectangle {
+    in property <string> title;
+    in property <string> mode;
+    in property <string> script;
+    in property <string> note;
+    height: rc.preferred-height + 16px;
+    border-radius: 6px;
+    background: #00000030;
+    border-width: 1px;
+    border-color: #3a3a3e;
+    rc := VerticalLayout {
+        x: 12px;
+        y: 8px;
+        width: parent.width - 24px;
+        spacing: 3px;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            Text { text: root.title; color: Theme.text; font-size: 11.5px; font-weight: 700; vertical-alignment: center; }
+            Rectangle {
+                width: md.preferred-width + 12px;
+                height: 17px;
+                border-radius: 8px;
+                background: #22c55e22;
+                md := Text { width: parent.width; height: parent.height; text: root.mode; color: #86efac; font-size: 9.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        Text { text: root.script; color: #fde68a; font-size: 12px; font-family: Theme.mono; }
+        Text { text: root.note; color: Theme.text-muted; font-size: 10.5px; wrap: word-wrap; }
+    }
+}
+
+component MacroGuide inherits Rectangle {
+    border-radius: 8px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: #00bcff55;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 10px;
+        HorizontalLayout {
+            Text { horizontal-stretch: 1; text: "How to make a macro"; color: Theme.text; font-size: 16px; font-weight: 700; }
+            DarkButton { height: 28px; text: "Close guide"; clicked => { MacroState.guide-open = false; } }
+        }
+
+        GuideH { text: "What is a macro?"; }
+        GuideP { text: "A macro presses keys for you. You press one hotkey and Muttstrap presses a whole sequence (a combo, a double jump, fast clicks) at exactly the same speed every time. It only works while Roblox is the window you are using: click any other window and it stops at once and lets go of every key."; }
+
+        GuideH { text: "Make your first macro (7 steps)"; }
+        GuideStep { n: "1"; text: "Click \"+ Create macro\" at the top. A new card appears and is selected."; }
+        GuideStep { n: "2"; text: "Type a name, pick a card colour and (if you like) a picture, then press \"Save name & colour\"."; }
+        GuideStep { n: "3"; text: "In Actions there is an example action. Type the key you want to press in its Hotkey box, for example F, F6 or Ctrl+E."; }
+        GuideStep { n: "4"; text: "Write the script: what Muttstrap should press. Example: tq,40 w60 te means tap Q (held 40 ms), wait 60 ms, tap E. Press Apply."; }
+        GuideStep { n: "5"; text: "Pick a mode: Once, Hold or Toggle (explained below)."; }
+        GuideStep { n: "6"; text: "Press Turn ON (or the OFF pill on the card). Only one card can be ON at a time; turning another one ON switches."; }
+        GuideStep { n: "7"; text: "Start Roblox any way you like (Play button, Save and Launch, or the website). Click into the game and press your hotkey."; }
+
+        GuideH { text: "Script words"; }
+        GuideP { text: "A script is a list of words separated by spaces. Muttstrap does them left to right. Key names: letters a-z, numbers 0-9, f1-f24, space, shift, ctrl, alt, tab, enter, esc, up, down, left, right, and more."; }
+        GuideWord { word: "tKEY"; meaning: "Tap a key: press it and let go (held about 35 ms)."; example: "tq   tspace   tf1"; }
+        GuideWord { word: "tKEY,MS"; meaning: "Tap and hold for MS milliseconds before letting go."; example: "tq,80"; }
+        GuideWord { word: "dKEY  uKEY"; meaning: "Hold a key down / let it go. Use them around other words to keep a key held."; example: "ds tq,35 us"; }
+        GuideWord { word: "c"; meaning: "One left mouse click."; example: "c w40 c"; }
+        GuideWord { word: "wMS"; meaning: "Wait MS milliseconds. 1000 ms is one second. Most games need 30 to 60 ms between taps."; example: "w100"; }
+        GuideWord { word: "mX,Y"; meaning: "Move the mouse X pixels right and Y pixels down (minus = left / up)."; example: "m-20,0"; }
+
+        GuideH { text: "Modes"; }
+        GuideP { text: "Once: the script runs one time each time you press the hotkey. Best for combos.\nHold: the script repeats while you hold the hotkey and stops when you let go. Best for spamming a key.\nToggle: first press starts repeating the script, next press stops it. Best for auto-clicking without holding a key." ; }
+
+        GuideH { text: "Ready-to-copy examples"; }
+        GuideRecipe { title: "Double jump"; mode: "Once"; script: "tspace,30 w120 tspace,30"; note: "Two jumps 120 ms apart."; }
+        GuideRecipe { title: "Spam E while held"; mode: "Hold"; script: "te,20 w30"; note: "About 20 presses per second while you hold the hotkey."; }
+        GuideRecipe { title: "Auto clicker"; mode: "Toggle"; script: "c w50"; note: "About 15 clicks per second until you press the hotkey again."; }
+        GuideRecipe { title: "Dash combo"; mode: "Once"; script: "dw tq,35 uw w60 ds tq,35 us"; note: "Hold W + dash, then hold S + dash."; }
+
+        GuideH { text: "Good to know"; }
+        GuideP { text: "• Hotkeys must be keyboard keys (no mouse buttons). Don't put the hotkey itself inside a Hold script.\n• Keys you are physically holding are never released by a macro.\n• Macros keep working after Roblox starts, also when you start from the website: Muttstrap waits in the system tray until Roblox closes.\n• Export saves the macro as a .json file you can share (the picture is not included). Import loads one.\n• Some games ban macros in their rules. Use them where they're allowed."; }
+
+        GuideH { text: "Not working?"; }
+        GuideP { text: "1. Is the card ON (green pill)?  2. Is Roblox the active window (click into the game)?  3. Is the hotkey written right (F6, Ctrl+E, Space)?  4. Read the line under the card title: errors show there in red.  5. The Console page shows \"Macro\" lines when the engine starts or stops."; }
+    }
+}
+
+
+// Glass game card: translucent top-lit gradient, 1px border and a soft 7px outer glow.
+component GameCard inherits Rectangle {
+    in property <string> name;
+    in property <image> thumb;
+    in property <bool> has-thumb: true;
+    in property <string> letter: "";
+    in property <color> accent: #00bcff;
+    in property <bool> selected: false;
+    in property <bool> on: false;
+    callback clicked;
+    callback toggled;
+    // outer glow (#e2e8f0 rings, alpha measured per pixel ring)
+    property <[float]> glow: [0.067, 0.051, 0.035, 0.02, 0.016, 0.01, 0.005];
+    for a[i] in root.glow: Rectangle {
+        x: -(i + 1) * 1px;
+        y: -(i + 1) * 1px;
+        width: root.width + (i + 1) * 2px;
+        height: root.height + (i + 1) * 2px;
+        border-radius: 6px + (i + 1) * 1px;
+        border-width: 1px;
+        border-color: #e2e8f0.with-alpha(a);
+    }
+    Rectangle {
+        border-radius: 6px;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? root.accent : (ta.has-hover ? root.accent.with-alpha(0.5) : #3c3c42c8);
+        background: @linear-gradient(180deg, #5f5f608f 0%, #5050518f 4.6%, #4242438f 10%, #3a3a3b8f 15.6%, #3333348f 22.5%, #2e2e2f8f 31.7%, #2a2a2b8f 50%, #2828298f 77.5%, #2626278f 100%);
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+    Rectangle {
+        x: (root.width - 120px) / 2;
+        y: 14px;
+        width: 120px;
+        height: 120px;
+        border-radius: 8px;
+        clip: true;
+        if root.has-thumb: Image { width: 120px; height: 120px; source: root.thumb; image-fit: cover; }
+        if !root.has-thumb: Rectangle {
+            background: @linear-gradient(135deg, root.accent 0%, root.accent.darker(0.6) 100%);
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.letter;
+                color: #ffffff;
+                font-size: 52px;
+                font-weight: 800;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+    Text {
+        y: 144px;
+        width: root.width;
+        text: root.name;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+    }
+    Rectangle {
+        x: (root.width - 68px) / 2;
+        y: 172px;
+        width: 68px;
+        height: 24px;
+        border-radius: 12px;
+        background: root.on ? #1d3b2b : #2d2d30;
+        border-width: 1px;
+        border-color: root.on ? #22c55e : #4c4c52;
+        Text {
+            text: root.on ? Tr.mac-on : Tr.mac-off;
+            color: root.on ? #4ade80 : Theme.text-muted;
+            font-size: 11px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        TouchArea { clicked => { root.toggled(); } }
+    }
+}
+
+export component MacroPage inherits VerticalLayout {
+    property <[{id: string, name: string, img: image}]> games: [
+        { id: "volleyball42", name: "Volleyball 4.2", img: @image-url("../../assets/games/volleyball4_2.png") },
+        { id: "tsb", name: "The Strongest Battlegrounds", img: @image-url("../../assets/games/thestrongestbattleground.png") },
+        { id: "bladeball", name: "Blade Ball", img: @image-url("../../assets/games/bladeball.png") },
+        { id: "bloxfruits", name: "Blox Fruits", img: @image-url("../../assets/games/bloxfruits.png") },
+    ];
+
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-macro-title;
+        subtitle: Tr.hdr-macro-sub;
+    }
+    Rectangle { height: 14px; }
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        DarkButton {
+            height: 30px;
+            text: MacroState.guide-open ? "Hide guide" : "How to make a macro";
+            clicked => { MacroState.guide-open = !MacroState.guide-open; }
+        }
+        DarkButton { height: 30px; text: "Import"; clicked => { MacroState.import-custom(); } }
+        LightButton { height: 30px; text: "+ Create macro"; clicked => { MacroState.create-custom(); } }
+    }
+    if MacroState.guide-open: VerticalLayout {
+        Rectangle { height: 12px; }
+        MacroGuide { }
+    }
+    Rectangle { height: 10px; }
+
+    // 4-up grid, each cell 1/4 of the column with an 8px margin around the card; built-in games first,
+    // then the user's macros, then a "create" tile
+    Rectangle {
+        property <int> cards: 4 + MacroState.customs.length + 1;
+        property <length> cw: (self.width - 64px) / 4;
+        height: Math.ceil(self.cards / 4) * 235px;
+        for g[i] in root.games: GameCard {
+            x: 8px + i * (parent.cw + 16px);
+            y: 8px;
+            width: parent.cw;
+            height: 219px;
+            name: g.name;
+            thumb: g.img;
+            selected: MacroState.selected-game == i;
+            on: MacroState.active-game == g.id;
+            clicked => { MacroState.select-game(i); }
+            toggled => { MacroState.toggle-game(i); }
+        }
+        for c[j] in MacroState.customs: GameCard {
+            x: 8px + Math.mod(4 + j, 4) * (parent.cw + 16px);
+            y: 8px + Math.floor((4 + j) / 4) * 235px;
+            width: parent.cw;
+            height: 219px;
+            name: c.name;
+            thumb: c.image;
+            has-thumb: c.has-image;
+            letter: c.letter;
+            accent: c.color;
+            selected: MacroState.selected-game == 4 + j;
+            on: MacroState.active-game == c.id;
+            clicked => { MacroState.select-game(4 + j); }
+            toggled => { MacroState.toggle-game(4 + j); }
+        }
+        Rectangle {
+            property <int> k: 4 + MacroState.customs.length;
+            x: 8px + Math.mod(self.k, 4) * (parent.cw + 16px);
+            y: 8px + Math.floor(self.k / 4) * 235px;
+            width: parent.cw;
+            height: 219px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: add-ta.has-hover ? #00bcff : #4a4a52;
+            background: add-ta.has-hover ? #00bcff14 : #ffffff05;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text { text: "+"; color: add-ta.has-hover ? #00bcff : Theme.text-muted; font-size: 44px; font-weight: 300; horizontal-alignment: center; }
+                Text { text: "Create macro"; color: Theme.text; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: "Your own keys, colour & picture"; color: Theme.text-muted; font-size: 10px; horizontal-alignment: center; }
+            }
+            add-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { MacroState.create-custom(); }
+            }
+        }
+    }
+
+    Rectangle { height: 18px; }
+
+    // Per-game configuration panel
+    Rectangle {
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: (MacroState.selected-game >= 4 ? MacroState.customs[MacroState.selected-game - 4].name : root.games[MacroState.selected-game].name) + Tr.mac-configuration;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: MacroState.status-text;
+                        color: MacroState.status-error ? Theme.danger : (MacroState.active-game != "" ? #4ade80 : Theme.text-muted);
+                        font-size: 11px;
+                    }
+                }
+                DarkButton {
+                    text: MacroState.active-game == (MacroState.selected-game >= 4 ? MacroState.customs[MacroState.selected-game - 4].id : root.games[MacroState.selected-game].id) ? Tr.mac-turn-off : Tr.mac-turn-on;
+                    height: 32px;
+                    clicked => { MacroState.toggle-game(MacroState.selected-game); }
+                }
+                LightButton {
+                    text: Tr.mac-save-config;
+                    height: 32px;
+                    clicked => { MacroState.save-config(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // 0: Volleyball 4.2
+            if MacroState.selected-game == 0: VerticalLayout {
+                spacing: 6px;
+                ConfigRow {
+                    label: Tr.mac-repeat-hotkey;
+                    hint: Tr.mac-keyboard-hotkey-e-g-q;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.vb-hotkey; placeholder: "Q"; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-delay-between-taps-ms;
+                    hint: Tr.mac-range-10-to-500-ms;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.vb-delay-ms; placeholder: "50"; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-repeat-count;
+                    hint: Tr.mac-range-1-to-50-taps;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.vb-count; placeholder: "10"; } }
+                }
+            }
+
+            // 1: The Strongest Battlegrounds
+            if MacroState.selected-game == 1: VerticalLayout {
+                spacing: 8px;
+                Text {
+                    text: "Script tokens: c (click), d<key> (down), u<key> (up), t<key>[,ms] (tap), w<ms> (wait), m<dx>,<dy> (move)";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                }
+                for combo in MacroState.tsb-combos: TsbComboRow { combo: combo; }
+                Rectangle {
+                    height: 44px;
+                    border-radius: 4px;
+                    background: #1f1f22;
+                    border-width: 1px;
+                    border-color: #343438;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; SmallInput { width: 140px; text <=> MacroState.new-combo-name; placeholder: Tr.mac-new-combo-name; } }
+                        VerticalLayout { alignment: center; SmallInput { width: 92px; text <=> MacroState.new-combo-hotkey; placeholder: Tr.mac-hotkey; } }
+                        VerticalLayout { alignment: center; horizontal-stretch: 1; SmallInput { text <=> MacroState.new-combo-script; placeholder: "ds t1 w20 tq,15 us"; } }
+                        VerticalLayout {
+                            alignment: center;
+                            LightButton {
+                                text: Tr.c-add;
+                                height: 28px;
+                                clicked => { MacroState.add-tsb-combo(MacroState.new-combo-name, MacroState.new-combo-hotkey, MacroState.new-combo-script); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2: Blade Ball (foreground-only KPS clicker/key-tapper 1..=100 KPS, zero screen reading)
+            if MacroState.selected-game == 2: VerticalLayout {
+                spacing: 6px;
+                ConfigRow {
+                    label: Tr.mac-clicks-taps-per-second-kps;
+                    hint: Tr.mac-foreground-only-autoclicker-key-tapper;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bb-kps; placeholder: "20"; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-activation-mode;
+                    hint: Tr.mac-toggle-flips-on-key-press;
+                    VerticalLayout {
+                        alignment: center;
+                        ComboFace { width: 140px; height: 30px; value <=> MacroState.bb-activation-mode; options: ["Toggle", "Hold"]; }
+                    }
+                }
+                ConfigRow {
+                    label: Tr.mac-action-kind;
+                    hint: Tr.mac-send-left-mouse-clicks-or;
+                    VerticalLayout {
+                        alignment: center;
+                        ComboFace { width: 140px; height: 30px; value <=> MacroState.bb-action-kind; options: ["Mouse", "Key"]; }
+                    }
+                }
+                ConfigRow {
+                    label: Tr.mac-activation-hotkey;
+                    hint: Tr.mac-keyboard-key-only-mouse-buttons;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bb-activation-hotkey; placeholder: "F6"; } }
+                }
+                if MacroState.bb-action-kind == "Key": ConfigRow {
+                    label: Tr.mac-action-key;
+                    hint: Tr.mac-key-to-tap-must-differ;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bb-action-key; placeholder: "F"; } }
+                }
+            }
+
+            // 4+: a custom macro made by the user
+            if MacroState.selected-game >= 4: VerticalLayout {
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 96px; text: "Name"; color: Theme.text-soft; font-size: 12px; vertical-alignment: center; }
+                    SmallInput { horizontal-stretch: 1; text <=> MacroState.c-name; placeholder: "e.g. Fast reload"; }
+                    LightButton { height: 30px; text: "Save name & colour"; clicked => { MacroState.save-custom-meta(); } }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 96px; text: "Card colour"; color: Theme.text-soft; font-size: 12px; vertical-alignment: center; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for c in [#00bcff, #335fff, #7c5cff, #ff2d95, #ef4444, #f59e0b, #22c55e, #06b6d4, #e5e7eb]: Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: c;
+                            border-width: MacroState.c-color == c ? 2px : 0px;
+                            border-color: #ffffff;
+                            drop-shadow-blur: MacroState.c-color == c ? 8px : 0px;
+                            drop-shadow-color: c;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    MacroState.c-color = c;
+                                    MacroState.save-custom-meta();
+                                }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { width: 96px; text: "Card picture"; color: Theme.text-soft; font-size: 12px; vertical-alignment: center; }
+                    DarkButton { height: 30px; text: MacroState.c-has-image ? "Change picture" : "Choose picture..."; clicked => { MacroState.pick-custom-image(); } }
+                    if MacroState.c-has-image: DarkButton { height: 30px; text: "Remove"; clicked => { MacroState.clear-custom-image(); } }
+                    Text { horizontal-stretch: 1; text: "PNG, JPG or WEBP, square looks best. Not included when you export."; color: Theme.text-dim; font-size: 10.5px; vertical-alignment: center; wrap: word-wrap; }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                HorizontalLayout {
+                    spacing: 7px;
+                    alignment: start;
+                    Text { text: "Actions"; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    HelpTip { text: "An action = one hotkey + one script. Press the hotkey in Roblox and the script runs. Mode Once runs it one time per press, Hold repeats it while you hold the key, Toggle starts looping on the first press and stops on the next. Open \"How to make a macro\" at the top for the script words and examples."; }
+                }
+                Text {
+                    text: "Script words: tq (tap Q)  tq,50 (hold Q 50 ms)  dq / uq (press / release Q)  c (left click)  w100 (wait 100 ms)  m10,0 (move mouse)";
+                    color: Theme.text-muted;
+                    font-size: 10.5px;
+                    wrap: word-wrap;
+                }
+                for a in MacroState.c-actions: CustomActionLine { item: a; }
+                if MacroState.c-actions.length == 0: Text { text: "No actions yet. Add one below."; color: Theme.text-muted; font-size: 11px; }
+                Rectangle {
+                    height: 46px;
+                    border-radius: 4px;
+                    background: #1f1f22;
+                    border-width: 1px;
+                    border-color: #343438;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.c-new-name; placeholder: "Action name"; } }
+                        VerticalLayout { alignment: center; SmallInput { width: 84px; text <=> MacroState.c-new-hotkey; placeholder: "Hotkey"; } }
+                        VerticalLayout {
+                            alignment: center;
+                            ComboFace { width: 92px; height: 30px; value <=> MacroState.c-new-mode; options: ["Once", "Hold", "Toggle"]; }
+                        }
+                        VerticalLayout { alignment: center; horizontal-stretch: 1; SmallInput { text <=> MacroState.c-new-script; placeholder: "Script, e.g. tq,40 w60 te"; } }
+                        VerticalLayout {
+                            alignment: center;
+                            LightButton {
+                                text: "+ Add action";
+                                height: 28px;
+                                clicked => { MacroState.add-custom-action(MacroState.c-new-name, MacroState.c-new-hotkey, MacroState.c-new-mode, MacroState.c-new-script); }
+                            }
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    DarkButton { height: 30px; text: "Export (no picture)"; clicked => { MacroState.export-custom(); } }
+                    DarkButton { height: 30px; text: "Delete macro"; clicked => { MacroState.delete-custom(); } }
+                }
+            }
+
+            // 3: Blox Fruits (safe key-chord / skill hotkeys ONLY)
+            if MacroState.selected-game == 3: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: Tr.mac-safe-foreground-skill-hotkeys-only;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                }
+                ConfigRow {
+                    label: Tr.mac-sanguine-combo-hotkey;
+                    hint: Tr.mac-taps-f-1-c-skill;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bf-sanguine-hotkey; placeholder: Tr.mac-unbound; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-xz-skill-chord-hotkey;
+                    hint: Tr.mac-taps-x-then-z-with;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bf-xz-hotkey; placeholder: Tr.mac-unbound; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-race-ability-hotkey;
+                    hint: Tr.mac-taps-t-25-ms-hold;
+                    VerticalLayout { alignment: center; SmallInput { width: 120px; text <=> MacroState.bf-race-hotkey; placeholder: Tr.mac-unbound; } }
+                }
+                ConfigRow {
+                    label: Tr.mac-fruit-skill-hotkey-fskill;
+                    hint: Tr.mac-switches-to-fruit-key-waits;
+                    VerticalLayout { alignment: center; SmallInput { width: 100px; text <=> MacroState.bf-fskill-hotkey; placeholder: Tr.mac-unbound; } }
+                    VerticalLayout { alignment: center; SmallInput { width: 54px; text <=> MacroState.bf-fruit-key; placeholder: "3"; } }
+                    VerticalLayout { alignment: center; SmallInput { width: 54px; text <=> MacroState.bf-skill-key; placeholder: "F"; } }
+                    VerticalLayout { alignment: center; SmallInput { width: 64px; text <=> MacroState.bf-fskill-delay; placeholder: "35"; } }
+                }
+            }
+        }
+    }
+}

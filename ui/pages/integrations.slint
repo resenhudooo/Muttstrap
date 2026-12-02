@@ -1,0 +1,377 @@
+// Integrations page — vertical rhythm measured from intergrations.png (1920x1080).
+// Rows here are 56px, borderless, 8px apart; titles 12/600, descriptions 10/400 in #D0D0D0.
+import { Theme } from "../theme.slint";
+import { AutoSave } from "../autosave.slint";
+import { HelpTip } from "../controls.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader } from "../controls.slint";
+import { Toggle } from "../settings_controls.slint";
+import { IntegrationPrefs } from "../prefs.slint";
+
+export struct CustomIntegrationRow {
+    name: string,
+    location: string,
+    launch-args: string,
+    auto-close: bool,
+}
+
+export global IntegrationsExtra {
+    in-out property <bool> stream-mode: false;
+    in-out property <bool> studio-plugin-installed: false;
+    in-out property <string> studio-plugin-status: "";
+    in-out property <[CustomIntegrationRow]> custom-integrations;
+    callback stream-mode-toggled(bool);
+    callback install-studio-plugin();
+    callback add-custom-integration();
+    callback remove-custom-integration(int);
+    callback update-custom-integration(int, string, string, string, bool);
+    callback browse-custom-integration(int);
+}
+
+// Disabled switch with dimmed ON/OFF visual appearance.
+component DimToggle inherits Rectangle {
+    in property <bool> on: true;
+    width: 40px;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    background: root.on ? #7d7f81 : #2d2d2d;
+    border-color: root.on ? #9e9f9f : #6a6a6a;
+    Rectangle {
+        x: root.on ? parent.width - 16px : 4px;
+        y: 4px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: root.on ? #5e6367 : #6a6a6a;
+    }
+}
+
+// Switch that only reacts while `enabled`; otherwise drawn greyed out with its saved value.
+component GatedToggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled;
+    width: 40px;
+    height: 20px;
+    if root.enabled: Toggle { checked <=> root.checked; }
+    if !root.enabled: DimToggle { on: root.checked; }
+}
+
+component OutlineButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked;
+    height: 34px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: root.danger && ta.has-hover ? Theme.danger : #3c3c42;
+    background: ta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn;
+    Text {
+        width: root.width;
+        height: root.height;
+        text: root.text;
+        color: root.danger && ta.has-hover ? Theme.danger : #ececec;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component InlineField inherits Rectangle {
+    in property <string> value;
+    in property <string> placeholder;
+    out property <string> current-text: ti.text;
+    callback edited(string);
+    height: 30px;
+    border-radius: 4px;
+    background: Theme.search-bg;
+    border-width: 1px;
+    border-color: ti.has-focus ? #6a6a6a : Theme.dark-btn-border;
+    ti := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 11px;
+        vertical-alignment: center;
+        single-line: true;
+        edited => {
+            root.edited(self.text);
+            AutoSave.poke();
+        }
+    }
+    Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-dim;
+        font-size: 11px;
+        vertical-alignment: center;
+        visible: ti.text == "";
+    }
+}
+
+component CustomIntegrationCard inherits Rectangle {
+    in property <CustomIntegrationRow> item;
+    callback updated(string, string, string, bool);
+    callback browse();
+    callback remove();
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    background: Theme.card;
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            name-in := InlineField {
+                horizontal-stretch: 1;
+                value: root.item.name;
+                placeholder: Tr.int-name-e-g-obs;
+                edited(v) => { root.updated(v, loc-in.current-text, args-in.current-text, ac-toggle.checked); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: Tr.int-auto-close;
+                    color: #d0d0d0;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ac-toggle := Toggle {
+                        checked: root.item.auto-close;
+                        toggled(v) => { root.updated(name-in.current-text, loc-in.current-text, args-in.current-text, v); }
+                    }
+                }
+            }
+            OutlineButton {
+                width: 68px;
+                height: 30px;
+                text: Tr.btn-delete;
+                danger: true;
+                clicked => { root.remove(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            loc-in := InlineField {
+                horizontal-stretch: 1;
+                value: root.item.location;
+                placeholder: "C:\\Path\\To\\Application.exe";
+                edited(v) => { root.updated(name-in.current-text, v, args-in.current-text, ac-toggle.checked); }
+            }
+            OutlineButton {
+                width: 74px;
+                height: 30px;
+                text: Tr.int-browse;
+                clicked => { root.browse(); }
+            }
+        }
+        args-in := InlineField {
+            value: root.item.launch-args;
+            placeholder: Tr.int-launch-arguments-optional;
+            edited(v) => { root.updated(name-in.current-text, loc-in.current-text, v, ac-toggle.checked); }
+        }
+    }
+}
+
+component IntRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    // plain-words explanation shown by the "?" next to the title ("" = no bubble)
+    in property <string> help: "";
+    in property <length> text-dy: 0px;
+    height: 56px;
+    border-radius: 5px;  // refs measure ~5 here, shared rows use 8
+    background: Theme.card;
+    title-t := Text { x: 16px; y: 12px + root.text-dy; text: root.title; color: Theme.text; font-size: 12px; font-weight: 600; }
+    if root.help != "": HelpTip {
+        x: title-t.x + title-t.preferred-width + 7px;
+        y: title-t.y + (title-t.preferred-height - 16px) / 2;
+        text: root.help;
+    }
+    Text { x: 16px; y: 30px + root.text-dy; width: root.width - 16px - ctl.preferred-width - 24px; overflow: elide; text: root.description; color: #d0d0d0; font-size: 10px; }
+    ctl := HorizontalLayout {
+        x: 0px;
+        width: root.width - 16px;
+        height: self.preferred-height;
+        y: Math.round((root.height - self.height) / 2px) * 1px;
+        alignment: end;
+        @children
+    }
+}
+
+component SectionTitle inherits Text {
+    height: 20px;
+    color: Theme.text;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+component SectionDesc inherits Text {
+    height: 15px;
+    color: #d0d0d0;
+    font-size: 11px;
+}
+
+export component IntegrationsPage inherits VerticalLayout {
+    // Values live in IntegrationPrefs (integrations.json) and IntegrationsExtra (src/integrations.rs).
+    spacing: 0px;
+    alignment: start;
+
+    PageHeader {
+        title: Tr.hdr-integrations-title;
+        subtitle: Tr.hdr-integrations-sub;
+    }
+
+    Rectangle { height: 41px; }
+    SectionTitle { text: Tr.int-activity-tracking; }
+    Rectangle { height: 8px; }
+    VerticalLayout {
+        spacing: 8px;
+        IntRow {
+            title: Tr.int-enable-activity-tracking;
+            help: "Lets Muttstrap read Roblox's log to know which game and server you are in. Needed for Discord status, server region, auto-rejoin and game-only Auto-run presets.";
+            description: Tr.int-allows-muttstrap-to-detect-the;
+            Toggle { checked <=> IntegrationPrefs.activity-tracking; }
+        }
+        IntRow {
+            title: Tr.int-query-server-location;
+            help: "After you join, shows which city/country your server is in (asks ipinfo.io). Helps you pick low-ping servers.";
+            description: Tr.int-queries-ipinfo-io-and-shows;
+            Toggle { checked <=> IntegrationPrefs.server-details; }
+        }
+        IntRow {
+            title: Tr.int-don-t-exit-to-desktop;
+            help: "When you leave a game, closes Roblox instead of dropping you into the Roblox home screen.";
+            description: Tr.int-closes-the-roblox-client-window;
+            Toggle { checked <=> IntegrationPrefs.disable-app-patch; }
+        }
+        IntRow {
+            title: Tr.int-auto-rejoin-on-disconnect;
+            help: "If you get kicked for being idle or lose connection, Muttstrap joins the game again for you.";
+            description: Tr.int-automatically-reconnects-to-roblox-when;
+            Toggle { checked <=> IntegrationPrefs.auto-rejoin; }
+        }
+        IntRow {
+            title: Tr.int-rejoin-same-server-jobid;
+            help: "With auto-rejoin: goes back to the exact same server (same people) instead of a random one, when that server still exists.";
+            description: Tr.int-reconnects-to-the-exact-same;
+            GatedToggle { checked <=> IntegrationPrefs.rejoin-same-server; enabled: IntegrationPrefs.rejoin-same-server-enabled; }
+        }
+        IntRow {
+            title: Tr.lbl-stream-mode;
+            description: Tr.int-masks-experience-account-details-in;
+            Toggle {
+                checked <=> IntegrationsExtra.stream-mode;
+                toggled(v) => { IntegrationsExtra.stream-mode-toggled(v); }
+            }
+        }
+    }
+
+    Rectangle { height: 18px; }
+    SectionTitle { text: Tr.int-discord-rich-presence; }
+    Rectangle { height: 4px; }
+    SectionDesc { text: Tr.int-requires-activity-tracking-to-detect; }
+    Rectangle { height: 12px; }
+    VerticalLayout {
+        spacing: 8px;
+        IntRow {
+            title: Tr.int-show-game-activity;
+            help: "Shows the game you're playing on your Discord profile.";
+            description: Tr.int-displays-the-current-roblox-experience;
+            Toggle {
+                checked <=> IntegrationPrefs.discord-presence;
+                // Discord status reads the game from the Roblox log, which needs Activity tracking
+                toggled(on) => {
+                    if (on) {
+                        IntegrationPrefs.activity-tracking = true;
+                    }
+                }
+            }
+        }
+        IntRow {
+            title: Tr.int-allow-activity-joining;
+            help: "Adds a Join button to your Discord status so friends can join your server in one click.";
+            description: Tr.int-adds-a-join-server-button;
+            Toggle { checked <=> IntegrationPrefs.activity-joining; }
+        }
+        IntRow {
+            title: Tr.int-show-account-on-profile;
+            help: "Shows your Roblox avatar and username in your Discord status.";
+            description: Tr.int-shows-the-active-roblox-account;
+            Toggle { checked <=> IntegrationPrefs.show-account; }
+        }
+    }
+
+    Rectangle { height: 18px; }
+    SectionTitle { text: Tr.int-roblox-studio-rich-presence; }
+    Rectangle { height: 4px; }
+    SectionDesc { text: Tr.int-display-your-active-editing-script; }
+    Rectangle { height: 12px; }
+    VerticalLayout {
+        spacing: 8px;
+        IntRow {
+            title: Tr.int-enable-studio-rich-presence;
+            help: "Shows on Discord that you are building in Roblox Studio, with the place name and session time.";
+            description: Tr.int-shows-place-name-project-session;
+            Toggle { checked <=> IntegrationPrefs.studio-presence; }
+        }
+        IntRow {
+            title: Tr.int-show-script-details;
+            help: "With Studio status on: also shows which script you are editing.";
+            description: Tr.int-identifies-script-name-class-script;
+            GatedToggle { checked <=> IntegrationPrefs.studio-script-details; enabled: IntegrationPrefs.studio-script-details-enabled; }
+        }
+        IntRow {
+            height: 58px;
+            text-dy: 1px;
+            title: Tr.int-install-studio-rpc-plugin;
+            description: IntegrationsExtra.studio-plugin-status != ""
+                ? IntegrationsExtra.studio-plugin-status
+                : Tr.int-deploys-the-bridge-luau-plugin;
+            OutlineButton {
+                width: 112px;
+                text: IntegrationsExtra.studio-plugin-installed ? Tr.int-reinstall-plugin : Tr.int-install-plugin;
+                clicked => { IntegrationsExtra.install-studio-plugin(); }
+            }
+        }
+    }
+
+    Rectangle { height: 18px; }
+    SectionTitle { text: Tr.int-custom-integrations; }
+    Rectangle { height: 4px; }
+    SectionDesc { text: Tr.int-automatically-launch-external-apps-alongside; }
+    Rectangle { height: 12px; }
+    VerticalLayout {
+        spacing: 8px;
+        IntRow {
+            title: Tr.int-configured-applications;
+            description: IntegrationsExtra.custom-integrations.length == 0
+                ? Tr.int-no-custom-integrations-configured-yet
+                : IntegrationsExtra.custom-integrations.length + Tr.int-custom-integration-s-configured;
+            OutlineButton {
+                width: 128px;
+                text: Tr.int-add-integration;
+                clicked => { IntegrationsExtra.add-custom-integration(); }
+            }
+        }
+        for item[idx] in IntegrationsExtra.custom-integrations: CustomIntegrationCard {
+            item: item;
+            updated(n, loc, args, ac) => {
+                IntegrationsExtra.update-custom-integration(idx, n, loc, args, ac);
+            }
+            browse => { IntegrationsExtra.browse-custom-integration(idx); }
+            remove => { IntegrationsExtra.remove-custom-integration(idx); }
+        }
+    }
+}

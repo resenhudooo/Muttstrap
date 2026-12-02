@@ -1,0 +1,112 @@
+name: Release
+
+# Push a vX.Y.Z tag (matching Cargo.toml & installer/Cargo.toml) to publish a signed release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # Public half of the release key; must match UPDATE_VERIFY_KEY in src/updater.rs and installer/src/verify.rs.
+  EXPECTED_PUBKEY_HEX: ddf8b99109088ca9aaf704e1f027dacc09cea36a902f8f51b332bd5f4379c6ae
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match crate versions
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $setupVer = (Select-String -Path installer\Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$ver" -ne "${{ github.ref_name }}") { throw "Tag ${{ github.ref_name }} does not match Cargo.toml version v$ver" }
+          if ($setupVer -ne $ver) { throw "installer/Cargo.toml version ($setupVer) does not match Cargo.toml ($ver)" }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            installer
+
+      - name: Tests, clippy, and offline self-check
+        run: |
+          cargo test --all-targets
+          cargo clippy --all-targets -- -D warnings
+          cargo run -- --self-check
+          cargo test --manifest-path installer/Cargo.toml --all-targets
+          cargo clippy --manifest-path installer/Cargo.toml --all-targets -- -D warnings
+
+      - name: Build release binaries
+        run: |
+          cargo build --release
+          cargo build --release --manifest-path installer/Cargo.toml
+
+      - name: Package and checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target\release\muttstrap.exe dist\Muttstrap.exe -Force
+          Copy-Item installer\target\release\MuttstrapSetup.exe dist\MuttstrapSetup.exe -Force
+          $setupBytes = (Get-Item dist\MuttstrapSetup.exe).Length
+          if ($setupBytes -ge 2MB) { throw "MuttstrapSetup.exe exceeded 2 MB ($setupBytes bytes)" }
+          foreach ($name in @("Muttstrap.exe", "MuttstrapSetup.exe")) {
+            $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $name" | Out-File "dist\$name.sha256" -Encoding ascii -NoNewline
+            Write-Host "$name -> $hash ($((Get-Item "dist\$name").Length) bytes)"
+          }
+
+      - name: Sign release artifacts (Ed25519)
+        shell: pwsh
+        env:
+          MUTTSTRAP_SIGNING_KEY: ${{ secrets.MUTTSTRAP_SIGNING_KEY }}
+        run: |
+          if (-not $env:MUTTSTRAP_SIGNING_KEY) { throw "Missing MUTTSTRAP_SIGNING_KEY secret" }
+          python -m pip install --quiet cryptography
+          python -c @"
+          import os
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives import serialization
+          key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(os.environ['MUTTSTRAP_SIGNING_KEY'].strip()))
+          pub = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+          if pub != os.environ['EXPECTED_PUBKEY_HEX']:
+              raise SystemExit('Signing key does not match the key built into the app; refusing to sign.')
+          tag = os.environ['GITHUB_REF_NAME']
+          for name in ('Muttstrap.exe', 'MuttstrapSetup.exe'):
+              sha = open(f'dist/{name}.sha256', 'r', encoding='ascii').read().split()[0]
+              msg = f'muttstrap-update-v1:{tag}:{sha}'.encode()
+              sig = key.sign(msg)
+              key.public_key().verify(sig, msg)
+              open(f'dist/{name}.sig', 'w', encoding='ascii').write(sig.hex())
+              print('signed', name, msg.decode())
+          "@
+
+      - name: Release notes from CHANGELOG.md
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -Pattern "^## $([regex]::Escape($tag))\b" | Select-Object -First 1).LineNumber
+          if (-not $start) { "Muttstrap $tag" | Out-File notes.md -Encoding utf8; exit 0 }
+          $body = @()
+          foreach ($l in $lines[$start..($lines.Count - 1)]) { if ($l -match '^## ') { break }; $body += $l }
+          ($body -join "`n").Trim() | Out-File notes.md -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}"
+          dist\Muttstrap.exe dist\Muttstrap.exe.sha256 dist\Muttstrap.exe.sig
+          dist\MuttstrapSetup.exe dist\MuttstrapSetup.exe.sha256 dist\MuttstrapSetup.exe.sig
+          --title "Muttstrap ${{ github.ref_name }}"
+          --notes-file notes.md

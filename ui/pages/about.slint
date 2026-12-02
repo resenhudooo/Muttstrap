@@ -1,0 +1,578 @@
+// About page — Credits / FAQ / How to Use.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader, Glyph } from "../controls.slint";
+import { LinksState } from "../chrome.slint";
+import { SettingsBridge } from "settings.slint";
+import { AboutSlint } from "std-widgets.slint";
+import { IconDiscord, IconGitHub } from "../icons.slint";
+
+component SubTab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 39px;
+    width: label.preferred-width + 39px;
+    border-radius: 5px;
+    border-width: 1.5px;
+    background: root.selected ? #2e2e2e : (ta.has-hover ? #262626 : #1c1c1c);
+    border-color: root.selected ? #404040 : #383838;
+    label := Text {
+        text: root.text;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } }
+}
+
+// Frosted light glass card (white 30% fill, white 42% border).
+component FrostCard inherits Rectangle {
+    border-radius: 10px;
+    border-width: 1px;
+    background: #ffffff4d;
+    border-color: #ffffff26;
+}
+
+// Branded link card: coloured gradient face, brand logo in a soft tile, title + subtitle, arrow/star.
+component SocialButton inherits Rectangle {
+    in property <string> name;
+    in property <string> count;
+    in property <bool> github: false;
+    callback clicked;
+    property <color> c1: root.github ? #2b3137 : #5865f2;
+    property <color> c2: root.github ? #161b22 : #4752c4;
+    height: 56px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: root.github ? (ta.has-hover ? #8b949e : #30363d) : (ta.has-hover ? #a5adff : #7b84ff80);
+    background: @linear-gradient(135deg, root.c1 0%, root.c2 100%);
+    drop-shadow-blur: ta.has-hover ? 16px : 6px;
+    drop-shadow-color: root.github ? #00000080 : #5865f266;
+    animate drop-shadow-blur, border-color { duration: 140ms; }
+    // hover sheen
+    Rectangle {
+        border-radius: root.border-radius;
+        background: ta.pressed ? #00000022 : (ta.has-hover ? #ffffff14 : transparent);
+        animate background { duration: 110ms; }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+                border-radius: 8px;
+                background: #ffffff1f;
+                if !root.github: IconDiscord { x: 6px; y: 6px; width: 22px; height: 22px; color: #ffffff; }
+                if root.github: IconGitHub { x: 8px; y: 8px; width: 18px; height: 18px; color: #ffffff; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text { text: root.name; color: #ffffff; font-size: 12.5px; font-weight: 700; }
+            Text {
+                text: root.github ? root.count + "  ·  Star us, it helps a lot" : root.count + "  ·  Updates, help & presets";
+                color: #ffffffb8;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.github ? "★" : "→";
+                color: root.github ? #f5c542 : #ffffff;
+                font-size: 15px;
+                font-weight: 700;
+                opacity: ta.has-hover ? 1.0 : 0.65;
+                animate opacity { duration: 120ms; }
+            }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component GlassCard inherits Rectangle {
+    border-radius: 5px;
+    background: #2a2a2ad9;
+}
+
+component QaCard inherits GlassCard {
+    in property <string> question;
+    in property <string> answer;
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        Text { text: root.question; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+        Text { text: root.answer; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+    }
+}
+
+component Step inherits HorizontalLayout {
+    in property <string> n;
+    in property <string> text;
+    spacing: 10px;
+    alignment: start;
+    Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        border-width: 1px;
+        border-color: #7ec7ff;
+        Text { text: root.n; color: Theme.text; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
+    Text { text: root.text; color: Theme.text; font-size: 11px; vertical-alignment: center; wrap: word-wrap; }
+}
+
+component CreditsTab inherits VerticalLayout {
+    callback open-link(string);
+    padding-left: 10px;
+    padding-right: 10px;
+    spacing: 0px;
+    alignment: start;
+    FrostCard {
+        height: 94px;
+        Text { x: 19px; y: 15px; text: Tr.sec-credits; color: #fffffff2; font-size: 11px; font-weight: 700; }
+        Text { x: 19px; y: 34px; text: Tr.abt-made-by-muttstrap; color: Theme.text; font-size: 16px; font-weight: 700; }
+        Text { x: 19px; y: 63px; text: Tr.abt-code-and-feature-ideas-muttstrap; color: Theme.text; font-size: 11px; }
+    }
+    Rectangle { height: 10px; }
+    FrostCard {
+        height: 111px;
+        Text { x: 19px; y: 14px; text: Tr.abt-community-links; color: Theme.text; font-size: 12px; font-weight: 700; }
+        HorizontalLayout {
+            x: 19px;
+            y: 40px;
+            width: parent.width - 38px;
+            height: 56px;
+            spacing: 10px;
+            SocialButton {
+                name: Tr.abt-discord-server;
+                count: LinksState.has-discord ? Tr.abt-join : Tr.abt-link-tba;
+                clicked => { root.open-link("discord"); }
+            }
+            SocialButton {
+                github: true;
+                name: Tr.abt-github-page;
+                count: LinksState.has-github ? Tr.abt-source : Tr.abt-link-tba;
+                clicked => { root.open-link("github"); }
+            }
+        }
+    }
+    Rectangle { height: 9px; }
+    Rectangle { height: 1px; background: #333333; }
+    Rectangle { height: 14px; }
+    GlassCard {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            alignment: start;
+            Text { text: Tr.abt-build-companion-diagnostics; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Text {
+                text: "Muttstrap " + SettingsBridge.app-version + Tr.abt-windows-11-x64-native-rust;
+                color: Theme.text-soft;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "FFM Companion Bridge: " + SettingsBridge.ffm-status-badge + " — " + SettingsBridge.ffm-status-detail;
+                color: SettingsBridge.ffm-connected ? #86efac : Theme.text-muted;
+                font-size: 10.5px;
+                wrap: word-wrap;
+            }
+        }
+    }
+    // Open-source MIT license notices (Bloxstrap, ExploitStrap) & Slint attribution
+    Rectangle { height: 14px; }
+    GlassCard {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            alignment: start;
+            Text { text: Tr.sec-licenses; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Text {
+                text: "Bloxstrap (MIT License) — Copyright (c) pizzaboxer and Bloxstrap contributors. Parts of Roblox bootstrapper, FastFlag, and protocol behavior are inspired by Bloxstrap.";
+                color: Theme.text-soft;
+                font-size: 10.5px;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "ExploitStrap / Masterstrap (MIT License) — Copyright (c) ExploitStrap & Masterstrap contributors. Settings and workflow conventions are ported under the MIT License.";
+                color: Theme.text-soft;
+                font-size: 10.5px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+                Rectangle {
+                    width: blox-link.preferred-width;
+                    height: blox-link.preferred-height + 2px;
+                    blox-link := Text { text: "Bloxstrap (GitHub)"; color: #7ec7ff; font-size: 11px; font-weight: 600; }
+                    Rectangle { y: blox-link.preferred-height; height: 1px; background: #7ec7ff; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-link("bloxstrap"); } }
+                }
+                Rectangle {
+                    width: exp-link.preferred-width;
+                    height: exp-link.preferred-height + 2px;
+                    exp-link := Text { text: "ExploitStrap (GitHub)"; color: #7ec7ff; font-size: 11px; font-weight: 600; }
+                    Rectangle { y: exp-link.preferred-height; height: 1px; background: #7ec7ff; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-link("exploitstrap"); } }
+                }
+                Rectangle {
+                    width: slint-link.preferred-width;
+                    height: slint-link.preferred-height + 2px;
+                    slint-link := Text { text: "Slint UI Toolkit"; color: #7ec7ff; font-size: 11px; font-weight: 600; }
+                    Rectangle { y: slint-link.preferred-height; height: 1px; background: #7ec7ff; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.open-link("slint"); } }
+                }
+            }
+        }
+    }
+    // Slint's royalty-free license asks for a visible credit; below the notices keeps the reference layout intact
+    Rectangle { height: 14px; }
+    HorizontalLayout {
+        alignment: start;
+        AboutSlint { width: 160px; }
+    }
+}
+
+component FaqTab inherits VerticalLayout {
+    padding-left: 10px;
+    padding-right: 10px;
+    spacing: 10px;
+    alignment: start;
+    GlassCard {
+        height: 56px;
+        Rectangle {
+            x: 0px;
+            width: 4px;
+            border-radius: 2px;
+            background: @linear-gradient(180deg, #1084d7 0%, #00bcff 100%);
+        }
+        Text { x: 18px; y: 12px; text: Tr.abt-common-questions; color: Theme.text; font-size: 12px; font-weight: 700; }
+        Text { x: 18px; y: 30px; text: Tr.abt-straight-answers-from-the-discord; color: Theme.text-muted; font-size: 10px; }
+    }
+    QaCard {
+        question: "Is Muttstrap free and open-source?";
+        answer: "Yes. Every feature—including multi-instance, version profiles, server browser, presets, and live FastFlag controls—is completely free with zero ads or paywalls.";
+    }
+    QaCard {
+        question: "How does Muttstrap isolate Roblox versions safely?";
+        answer: "Muttstrap installs Roblox builds inside %LOCALAPPDATA%\\Muttstrap\\version using atomic Park-and-Rename folders (never NTFS junctions), keeping each version profile and its FastFlags cleanly isolated.";
+    }
+    QaCard {
+        question: "How does FPS unlocking work?";
+        answer: "FPS limits are written directly to Roblox's GlobalBasicSettings_13.xml (FramerateCap) rather than fighting outdated FPS FastFlags, so frame limits stay reliable across updates.";
+    }
+    QaCard {
+        question: "Why aren't my custom FastFlags taking effect?";
+        answer: "1. Make sure 'Allow Muttstrap to manage Fast Flags' is ON and click Save before launching.\n2. Check the Console page for any conflict or override warnings.\n3. For extra FastFlags not applied via ClientAppSettings.json, enable 'Live FastFlag Injection' in Settings.";
+    }
+}
+
+component HowToTab inherits VerticalLayout {
+    padding-left: 10px;
+    padding-right: 10px;
+    alignment: start;
+    GlassCard {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            alignment: start;
+            Text { text: Tr.abt-quick-start; color: Theme.text; font-size: 11px; font-weight: 700; }
+            Text { text: Tr.abt-how-to-use-muttstrap; color: Theme.text; font-size: 15px; font-weight: 700; }
+            Rectangle { height: 4px; }
+            Text { text: Tr.abt-core-flow; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Step { n: "1"; text: "Configure your FastFlags, Mods, Preset Flags, or Integrations (or import from Bloxstrap/Fishstrap/FFM in Settings)."; }
+            Step { n: "2"; text: "Click Save to persist settings, ClientAppSettings.json, and GlobalBasicSettings_13.xml."; }
+            Step { n: "3"; text: "Click Save and Launch (or click Play on roblox.com) — Muttstrap updates Roblox if needed, syncs mods/flags, and launches the client."; }
+            Step { n: "4"; text: "Open Console to inspect live logs, run Health Check, or analyze crashes."; }
+            Rectangle { height: 4px; }
+            Text { text: Tr.abt-version-profiles-fastflag-editor; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Text { text: "• Open Settings → Manage Versions to switch deployment channels or isolate per-profile FastFlags."; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+            Text { text: "• Open FastFlag → FastFlag Editor to add, edit, import, or inspect individual flags and override conflicts."; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+            Rectangle { height: 4px; }
+            Text { text: Tr.abt-troubleshooting; color: Theme.text; font-size: 12px; font-weight: 700; }
+            Text { text: "• Website Play button does nothing: verify 'Launch via Muttstrap' is enabled in Settings and click Save to repair/register roblox:// handlers."; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+            Text { text: "• Launch or CDN errors: run Health Check in Console and verify your network/proxy settings."; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+            Text { text: "• Crash after changing flags: use Console → Restore Config to reset ClientAppSettings.json to {} and run Crash Analyzer."; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+        }
+    }
+}
+
+// Pinned above the About tabs: the open letter to Masterstrap, signed, with the bundled clip.
+component LetterParagraph inherits Text {
+    color: #d6d8de;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+// Fed by src/about.rs: the current frame plus transport state for the in-card player.
+export global AboutVideo {
+    in-out property <image> frame;
+    in-out property <bool> started;
+    in-out property <bool> playing;
+    in-out property <bool> ended;
+    in-out property <float> progress;   // 0..1
+    in-out property <string> time-text: "0:00 / 0:27";
+    in-out property <string> error;
+    callback toggle();
+    callback seek(float);   // fraction of the clip
+    callback pause();
+}
+
+// Bottom bar over the playing clip: play/pause, seek track (click or drag), time.
+component VideoControls inherits Rectangle {
+    in property <bool> show;
+    property <bool> dragging: seek-ta.pressed;
+    property <float> drag-at: 0;
+    height: 46px;
+    opacity: root.show || bar-ta.has-hover || pp-ta.has-hover || seek-ta.has-hover || root.dragging ? 1 : 0;
+    animate opacity { duration: 160ms; }
+    background: @linear-gradient(180deg, #00000000 0%, #000000c8 100%);
+    bar-ta := TouchArea { }
+    Rectangle {
+        x: 10px;
+        y: 14px;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: pp-ta.has-hover ? #ffffff26 : transparent;
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: 26;
+            viewbox-height: 26;
+            commands: AboutVideo.playing ? "M 8 7 L 11 7 L 11 19 L 8 19 Z M 15 7 L 18 7 L 18 19 L 15 19 Z" : "M 9 6 L 20 13 L 9 20 Z";
+            fill: #ffffff;
+        }
+        pp-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { AboutVideo.toggle(); }
+        }
+    }
+    track := Rectangle {
+        x: 46px;
+        y: 15px;
+        width: parent.width - 46px - 104px;
+        height: 24px;
+        property <float> shown: root.dragging ? root.drag-at : AboutVideo.progress;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: seek-ta.has-hover || root.dragging ? 6px : 4px;
+            border-radius: self.height / 2;
+            background: #ffffff40;
+            Rectangle {
+                x: 0px;
+                width: parent.width * track.shown;
+                border-radius: parent.border-radius;
+                background: #7fa2ff;
+            }
+        }
+        Rectangle {
+            x: parent.width * track.shown - self.width / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            border-radius: 6px;
+            background: #ffffff;
+            visible: seek-ta.has-hover || root.dragging;
+        }
+        seek-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down {
+                    root.drag-at = clamp(self.mouse-x / self.width, 0, 1);
+                }
+                if e.kind == PointerEventKind.up {
+                    AboutVideo.seek(clamp(self.mouse-x / self.width, 0, 1));
+                }
+            }
+            moved => { root.drag-at = clamp(self.mouse-x / self.width, 0, 1); }
+        }
+    }
+    Text {
+        x: parent.width - 96px;
+        y: 15px;
+        width: 86px;
+        height: 24px;
+        text: AboutVideo.time-text;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+component MessageCard inherits Rectangle {
+    height: mc.preferred-height;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #34305a;
+    background: @linear-gradient(165deg, #1d1b2a 0%, #151519 55%, #141416 100%);
+    mc := VerticalLayout {
+        padding: 26px;
+        spacing: 14px;
+        // FastFlag Manager banner
+        HorizontalLayout {
+            alignment: start;
+            Image {
+                height: 38px;
+                width: 38px * 408 / 75;
+                source: @image-url("../../assets/about/ffm_logo.png");
+                image-fit: contain;
+            }
+        }
+        // the writer
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 24px;
+                border-width: 2px;
+                border-color: #7fa2ff;
+                clip: true;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: @image-url("../../assets/about/author.png");
+                    image-fit: cover;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text { text: "4nti"; color: Theme.text; font-size: 15px; font-weight: 700; }
+                Text { text: "Developer of FastFlag Manager & Muttstrap  ·  github.com/4anti"; color: Theme.text-muted; font-size: 11px; }
+            }
+        }
+        Rectangle { height: 2px; }
+        Text { text: "A Message to Masterstrap"; color: #ffffff; font-size: 24px; font-weight: 800; }
+        Text { text: "You were warned."; color: #ff5c8a; font-size: 16px; font-weight: 700; }
+        LetterParagraph {
+            text: "When we asked why your users were being sold promises your software could not keep, you did not answer. You banned. When you told your community that FastFlag Manager would \"be like rajaware soon\", we told you, plainly and only once, what would happen if you said it again: your paid software would become free, for everyone.";
+        }
+        LetterParagraph { text: "You said it again. So here it is."; font-weight: 700; color: #ffffff; }
+        LetterParagraph {
+            text: "Muttstrap is that promise, kept. The features you put behind a price tag have been rebuilt properly and handed out at no cost. No \"Apply Flags: 75%\". No \"Injector speed \u{00D7}10\". No \"Anti Ban\" stitched onto a settings file. No $45 lifetime plan \"discounted\" to $20. Just the work, finished well, and free.";
+        }
+        LetterParagraph {
+            text: "We have no need to tear anyone down; your own pricing page does that eloquently. But the next time you are tempted to speak about another developer's work, choose your words with care. This community remembers, and now it has a choice.";
+        }
+        Text { text: "\u{2014} 4nti, FastFlag Manager"; color: #7fa2ff; font-size: 13px; font-weight: 700; }
+        Rectangle { height: 4px; }
+        // the clip plays inside the card (src/about.rs decodes it): click to play/pause, bar to seek
+        HorizontalLayout {
+            alignment: start;
+            Rectangle {
+                width: 560px;
+                height: 420px;
+                border-radius: 8px;
+                clip: true;
+                background: #000000;
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: AboutVideo.started ? AboutVideo.frame : @image-url("../../assets/about/video_poster.jpg");
+                    image-fit: AboutVideo.started ? contain : cover;
+                }
+                va := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AboutVideo.toggle(); }
+                }
+                if !AboutVideo.playing: Rectangle { background: va.has-hover ? #00000030 : #00000066; }
+                if !AboutVideo.playing: Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 76px;
+                    height: 76px;
+                    border-radius: 38px;
+                    background: va.has-hover ? #fffffff2 : #ffffffcc;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-color: #00000099;
+                    Path {
+                        width: parent.width;
+                        height: parent.height;
+                        viewbox-width: 76;
+                        viewbox-height: 76;
+                        // replay arrow once the clip has ended, play triangle otherwise
+                        commands: AboutVideo.ended
+                            ? "M 38 20 A 18 18 0 1 0 56 38 L 50 38 A 12 12 0 1 1 38 26 L 38 32 L 48 23 L 38 14 Z"
+                            : "M 30 22 L 56 38 L 30 54 Z";
+                        fill: #141416;
+                    }
+                }
+                if !AboutVideo.started: Rectangle {
+                    x: parent.width - self.width - 12px;
+                    y: parent.height - self.height - 12px;
+                    width: dur.preferred-width + 14px;
+                    height: 22px;
+                    border-radius: 4px;
+                    background: #000000b8;
+                    dur := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "0:27";
+                        color: #ffffff;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if AboutVideo.started: VideoControls { y: parent.height - self.height; width: parent.width; show: va.has-hover || !AboutVideo.playing; }
+            }
+        }
+        Text {
+            text: AboutVideo.error != "" ? AboutVideo.error : "You're lucky i couldnt access your panel.";
+            color: AboutVideo.error != "" ? Theme.danger : Theme.text-muted;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component AboutPage inherits VerticalLayout {
+    in-out property <int> tab: 0;
+    callback open-link(string);   // URLs live in src/links.rs EXTERNAL_LINKS
+
+    spacing: 0px;
+    alignment: start;
+    PageHeader {
+        title: Tr.hdr-about-title;
+        subtitle: Tr.hdr-about-sub;
+    }
+    Rectangle { height: 20px; }
+    MessageCard { }
+    Rectangle { height: 27px; }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 7px;
+        alignment: start;
+        SubTab { text: Tr.sec-credits; selected: root.tab == 0; clicked => { root.tab = 0; } }
+        SubTab { text: Tr.abt-faq; selected: root.tab == 1; clicked => { root.tab = 1; } }
+        SubTab { text: Tr.abt-how-to-use; selected: root.tab == 2; clicked => { root.tab = 2; } }
+    }
+    Rectangle { height: 12px; }
+    if root.tab == 0: CreditsTab { open-link(w) => { root.open-link(w); } }
+    if root.tab == 1: FaqTab { }
+    if root.tab == 2: HowToTab { }
+}

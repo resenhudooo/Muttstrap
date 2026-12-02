@@ -1,0 +1,410 @@
+// Standalone Version Profiles Manager dialog (SPEC 1 — Park-and-Rename & historical version pinning).
+// Built from shared Muttstrap theme tokens and controls so it drops cleanly into app.slint / settings.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { Glyph, LightButton, DarkButton } from "../controls.slint";
+
+export struct VersionProfileRow {
+    id: string,
+    name: string,
+    channel: string,
+    pinned-version: string,
+    installed-version: string,
+    is-active: bool,
+    is-install-target: bool,
+    is-builtin: bool,
+}
+
+// Version manager state & callbacks wired in src/version_profiles.rs.
+export global VersionsManager {
+    in-out property <bool> open: false;
+    in-out property <[VersionProfileRow]> profiles;
+    in-out property <string> active-profile-id: "live-builtin";
+    in-out property <string> new-name;
+    in-out property <string> new-channel: "LIVE";
+    in-out property <string> new-pin-hash;
+    in-out property <string> inspect-status;
+    in-out property <bool> inspect-ok: false;
+    in-out property <bool> inspect-busy: false;
+    in-out property <string> error-text;
+
+    callback refresh();
+    callback select-profile(string);
+    callback delete-profile(string);
+    callback inspect-hash(string);
+    callback check-channel(string);
+    callback add-profile(string, string) -> string;
+    callback close();
+}
+
+component Badge inherits Rectangle {
+    in property <string> label;
+    in property <color> bg: #3a3a40;
+    in property <color> fg: Theme.text-soft;
+    height: 18px;
+    border-radius: 4px;
+    background: root.bg;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: root.label;
+            color: root.fg;
+            font-size: 9.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ActionChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> danger: false;
+    callback clicked;
+    height: 26px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.danger ? #5a2c2c : Theme.dark-btn-border;
+    background: ta.has-hover ? (root.danger ? #4a2323 : Theme.dark-btn-hover) : Theme.dark-btn;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.text;
+            color: root.danger ? Theme.danger : Theme.text;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component DialogField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in property <bool> monospace: false;
+    in-out property <string> text;
+    callback accepted();
+    spacing: 5px;
+    alignment: start;
+    Text { text: root.label; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+    Rectangle {
+        height: 34px;
+        border-radius: 4px;
+        background: Theme.search-bg;
+        border-width: 1px;
+        border-color: ti.has-focus ? #6a6a6a : Theme.dark-btn-border;
+        ti := TextInput {
+            x: 10px;
+            width: parent.width - 20px;
+            text <=> root.text;
+            color: Theme.text;
+            font-family: root.monospace ? Theme.mono : Theme.font;
+            font-size: 12px;
+            vertical-alignment: center;
+            single-line: true;
+            accepted => { root.accepted(); }
+        }
+        Text {
+            x: 10px;
+            text: root.placeholder;
+            color: Theme.text-dim;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            visible: root.text == "";
+        }
+    }
+}
+
+export component VersionsDialog inherits Rectangle {
+    background: #000000a0;
+    // swallow clicks behind the modal card
+    TouchArea { }
+
+    function submit-new() {
+        VersionsManager.error-text = VersionsManager.add-profile(VersionsManager.new-name, VersionsManager.new-pin-hash);
+        if VersionsManager.error-text == "" {
+            VersionsManager.new-name = "";
+            VersionsManager.new-pin-hash = "";
+            VersionsManager.inspect-status = "";
+            VersionsManager.inspect-ok = false;
+        }
+    }
+
+    Rectangle {
+        width: min(680px, max(500px, root.width * 0.60));
+        height: min(690px, body.preferred-height);
+        border-radius: 8px;
+        background: #252528;
+        border-width: 1px;
+        border-color: Theme.dark-btn-border;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: #00000090;
+
+        body := VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: start;
+
+            // Header
+            HorizontalLayout {
+                alignment: space-between;
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: Tr.hdr-versions-title;
+                        color: Theme.text;
+                        font-size: 16px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: Tr.ver-switch-or-pin-roblox-builds;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+                Rectangle {
+                    width: 28px;
+                    height: 28px;
+                    border-radius: 4px;
+                    background: ca.has-hover ? Theme.chrome-hover : transparent;
+                    Glyph {
+                        text: "\u{E711}";
+                        font-size: 12px;
+                        stroke-width: 0px;
+                        color: Theme.text-muted;
+                    }
+                    ca := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            VersionsManager.open = false;
+                            VersionsManager.close();
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // Profiles list
+            Rectangle {
+                border-radius: 6px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                VerticalLayout {
+                    padding: 6px;
+                    spacing: 4px;
+                    alignment: start;
+
+                    if VersionsManager.profiles.length == 0: Text {
+                        height: 48px;
+                        text: Tr.ver-no-version-profiles-loaded;
+                        color: Theme.text-muted;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    for row in VersionsManager.profiles: Rectangle {
+                        height: 52px;
+                        border-radius: 5px;
+                        background: row.is-active ? #ffffff12 : (ra.has-hover ? #ffffff08 : transparent);
+                        ra := TouchArea { }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Text {
+                                        text: row.name;
+                                        color: Theme.text;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                    if row.is-active: Badge {
+                                        label: Tr.ver-active;
+                                        bg: #1e4620;
+                                        fg: Theme.success;
+                                    }
+                                    if row.is-install-target: Badge {
+                                        label: Tr.ver-install-target;
+                                        bg: #24375a;
+                                        fg: #8bb4ff;
+                                    }
+                                    Badge {
+                                        label: row.pinned-version != "" ? Tr.ver-pinned : row.channel;
+                                    }
+                                }
+                                Text {
+                                    text: row.pinned-version != ""
+                                        ? Tr.ver-pin + row.pinned-version
+                                        : (row.installed-version != "" ? Tr.ver-installed + row.installed-version : Tr.ver-tracks-latest + row.channel + Tr.ver-deployment);
+                                    color: Theme.text-muted;
+                                    font-family: Theme.mono;
+                                    font-size: 10.5px;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: end;
+                                VerticalLayout {
+                                    alignment: center;
+                                    if !row.is-active: ActionChip {
+                                        text: Tr.ver-use;
+                                        clicked => { VersionsManager.select-profile(row.id); }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    if !row.is-builtin: ActionChip {
+                                        text: Tr.btn-delete;
+                                        danger: true;
+                                        clicked => { VersionsManager.delete-profile(row.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Create / Pin profile form
+            Rectangle {
+                border-radius: 6px;
+                background: Theme.card;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    alignment: start;
+
+                    Text {
+                        text: Tr.ver-add-version-profile;
+                        color: Theme.text;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                    }
+
+                    DialogField {
+                        label: Tr.ver-profile-name;
+                        placeholder: Tr.ver-e-g-zlive-testing-or;
+                        text <=> VersionsManager.new-name;
+                        accepted => { root.submit-new(); }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: stretch;
+                            DialogField {
+                                horizontal-stretch: 1;
+                                label: Tr.ver-deployment-channel-pick-below-or;
+                                placeholder: "LIVE";
+                                monospace: true;
+                                text <=> VersionsManager.new-channel;
+                                accepted => { root.submit-new(); }
+                            }
+                            VerticalLayout {
+                                alignment: end;
+                                DarkButton {
+                                    text: VersionsManager.inspect-busy ? Tr.c-checking : Tr.ver-check-channel;
+                                    clicked => { VersionsManager.check-channel(VersionsManager.new-channel); }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            for ch in ["LIVE", "zlive", "zlive1", "zlive2", "zcanary"]: ActionChip {
+                                text: ch;
+                                clicked => { VersionsManager.new-channel = ch; }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            for ch in ["zcanary1", "zintegration", "zavatarteam", "zflag"]: ActionChip {
+                                text: ch;
+                                clicked => { VersionsManager.new-channel = ch; }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: stretch;
+                        DialogField {
+                            horizontal-stretch: 1;
+                            label: Tr.ver-pinned-version-hash-optional-leave;
+                            placeholder: "version-1a2b3c4d5e6f7a8b";
+                            monospace: true;
+                            text <=> VersionsManager.new-pin-hash;
+                            accepted => { root.submit-new(); }
+                        }
+                        VerticalLayout {
+                            alignment: end;
+                            DarkButton {
+                                text: VersionsManager.inspect-busy ? Tr.c-checking : Tr.ver-verify-hash;
+                                clicked => { VersionsManager.inspect-hash(VersionsManager.new-pin-hash); }
+                            }
+                        }
+                    }
+
+                    if VersionsManager.inspect-status != "": Text {
+                        text: VersionsManager.inspect-status;
+                        color: VersionsManager.inspect-ok ? Theme.success : Theme.text-muted;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+
+                    if VersionsManager.error-text != "": Text {
+                        text: VersionsManager.error-text;
+                        color: Theme.danger;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Footer buttons
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+                DarkButton {
+                    text: Tr.c-refresh;
+                    clicked => { VersionsManager.refresh(); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    LightButton {
+                        text: Tr.ver-add-profile;
+                        clicked => { root.submit-new(); }
+                    }
+                    DarkButton {
+                        text: Tr.btn-close;
+                        clicked => {
+                            VersionsManager.open = false;
+                            VersionsManager.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,57 @@
+// Muttstrap theme tokens and dark glass palette.
+export global Theme {
+    // --- surfaces ---
+    in-out property <color> bg-base: #141416;        // window base; radial glow lives in assets/bg.png
+    in-out property <color> card: #2a2a2af0;          // glass card (~94% so the star field shows faintly)
+    in-out property <color> card-border: #353535;
+    in-out property <color> card-inner: #2c2c2c;      // nested card (Sub Places)
+    in-out property <color> row-inner: #383838;
+    in-out property <color> divider: #38383b;
+    in-out property <color> pill: #2b2b30;            // active nav item
+    in-out property <color> nav-hover: #ffffff17;     // white ~9%
+
+    // --- text ---
+    in-out property <color> text: #ffffff;
+    in-out property <color> text-soft: #e6e6e6;
+    in-out property <color> text-muted: #a0a0a0;
+    in-out property <color> text-dim: #8a8a8a;
+
+    // --- inputs / buttons ---
+    in-out property <color> search-bg: #262626;
+    in-out property <color> search-border: #4a4a4a;
+    in-out property <color> input-bg: #333333;
+    in-out property <color> btn-dark: #3e3e3e;
+    in-out property <color> btn-dark-hover: #4a4a4a;
+    in-out property <color> dropdown: #454545;
+    in-out property <color> combo-popup: #484848;
+    in-out property <color> social-border: #3b3b3b;
+    in-out property <color> play: #335fff;
+    in-out property <color> play-hover: #4a72ff;
+    in-out property <color> play-press: #2a52e0;
+    in-out property <color> light-btn: #e2e7eb;
+    in-out property <color> light-btn-hover: #edf1f4;
+    in-out property <color> light-btn-press: #d2d7db;
+    in-out property <color> light-btn-text: #141416;
+    in-out property <color> dark-btn: #252528;
+    in-out property <color> dark-btn-hover: #3c3c3c;
+    in-out property <color> dark-btn-border: #3a3a3a;
+    in-out property <color> chrome-hover: #404040;
+    in-out property <color> chrome-press: #505050;
+
+    // --- status ---
+    out property <color> success: #22c55e;
+    out property <color> danger: #ff6b6b;
+    out property <color> gold: #ffd700;
+
+    // --- metrics ---
+    out property <length> titlebar-h: 58px;
+    out property <length> footer-h: 46px;
+    out property <length> navrail-w: 280px;
+    out property <length> page-pad: 36px;
+
+    // --- fonts ---
+    out property <string> font: "Segoe UI";
+    out property <string> icon-font: "Segoe MDL2 Assets";
+    // Consolas: crisp, readable monospace that ships with every Windows (Courier New was thin and blurry)
+    out property <string> mono: "Consolas";
+}

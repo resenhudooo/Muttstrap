@@ -1,0 +1,331 @@
+// Shop page — 100% free Roblox catalog browser (offsets measured from shop.png 1920x1080).
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader } from "../controls.slint";
+import { IconPerson } from "../icons.slint";
+
+export struct ShopItem {
+    id: string,
+    item-type: string,
+    name: string,
+    subtitle: string,
+    thumbnail: image,
+    has-thumbnail: bool,
+}
+
+// Live catalog state shared with src/shop.rs.
+export global ShopState {
+    in-out property <string> query: "";
+    in-out property <string> category: "All";
+    in-out property <bool> loading: false;
+    in-out property <string> status-note: "";
+    in-out property <[ShopItem]> trending;
+    in-out property <[ShopItem]> best-selling;
+    in-out property <[ShopItem]> newest;
+
+    callback refresh();
+    callback select-category(string);
+    callback search-submitted(string);
+    callback view-item(string, string);
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    // reference width in English; grows when a translated label is longer
+    in property <length> min-w;
+    callback clicked;
+    width: max(root.min-w, label.preferred-width + 24px);
+    height: 28px;
+    border-radius: 14px;
+    background: root.selected ? #ffffff : (ta.has-hover ? Theme.btn-dark-hover : Theme.btn-dark);
+    label := Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.selected ? #1c1c1c : Theme.text;
+        font-size: 12px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ShopCard inherits Rectangle {
+    in property <ShopItem> item;
+    callback view-clicked(string, string);
+    width: 160px;
+    height: 238px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    background: Theme.card;
+    // thumbnail well (150x150 cached Roblox PNG or neutral mannequin placeholder)
+    Rectangle {
+        x: 0px;
+        y: 1px;
+        width: 160px;
+        height: 150px;
+        border-top-left-radius: 9px;
+        border-top-right-radius: 9px;
+        background: #151515;
+        clip: true;
+        if !root.item.has-thumbnail: IconPerson { x: 40px; y: 35px; width: 80px; height: 80px; color: #2a2a2a; }
+        if root.item.has-thumbnail: Image {
+            x: 5px;
+            y: 0px;
+            width: 150px;
+            height: 150px;
+            source: root.item.thumbnail;
+            image-fit: contain;
+        }
+    }
+    Text {
+        x: 11px;
+        y: 159px;
+        width: 138px;
+        text: root.item.name;
+        color: Theme.text;
+        font-size: 12px;
+        font-weight: 700;
+        overflow: elide;
+    }
+    Text {
+        x: 11px;
+        y: 177px;
+        width: 138px;
+        text: root.item.subtitle;
+        color: Theme.text-muted;
+        font-size: 10px;
+        overflow: elide;
+    }
+    Rectangle {
+        x: 11px;
+        y: 199px;
+        width: 138px;
+        height: 28px;
+        border-radius: 4px;
+        background: va.pressed ? Theme.play-press : (va.has-hover ? Theme.play-hover : Theme.play);
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: Tr.shop-view-item;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        va := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.view-clicked(root.item.id, root.item.item-type); }
+        }
+    }
+}
+
+// One carousel section: heading, clipped card strip, prev/next arrows, proportional scroll thumb.
+component ShopRow inherits Rectangle {
+    in property <string> heading;
+    in property <[ShopItem]> items;
+    callback view-item(string, string);
+
+    in-out property <int> scroll-index: 0;
+    property <int> visible-cards: max(1, floor(root.width / 172px));
+    property <int> max-index: max(0, root.items.length - root.visible-cards);
+    property <int> clamped-index: min(root.scroll-index, root.max-index);
+
+    height: 300px;
+    Text { x: 0px; y: 16px; text: root.heading; color: Theme.text; font-size: 15px; font-weight: 700; }
+
+    Rectangle {
+        x: 0px;
+        y: 48px;
+        width: root.width;
+        height: 238px;
+        clip: true;
+
+        Rectangle {
+            x: -root.clamped-index * 172px;
+            y: 0px;
+            width: max(root.width, root.items.length * 172px);
+            height: 238px;
+            animate x { duration: 180ms; easing: ease-out; }
+            for item[i] in root.items: ShopCard {
+                x: i * 172px;
+                y: 0px;
+                item: item;
+                view-clicked(id, kind) => { root.view-item(id, kind); }
+            }
+        }
+    }
+
+    // horizontal scroll thumb
+    if root.items.length > 0: Rectangle {
+        property <length> track-w: max(120px, root.width - 24px);
+        property <length> thumb-w: root.max-index == 0 ? self.track-w : max(60px, self.track-w * root.visible-cards / root.items.length);
+        x: 12px + (root.max-index == 0 ? 0px : (self.track-w - self.thumb-w) * root.clamped-index / root.max-index);
+        y: 288px;
+        width: self.thumb-w;
+        height: 8px;
+        border-radius: 4px;
+        background: #4b4b4baa;
+        animate x { duration: 180ms; easing: ease-out; }
+    }
+
+    // previous arrow ‹
+    if root.clamped-index > 0: Rectangle {
+        x: 6px;
+        y: 150px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        border-width: 1px;
+        border-color: #dcdcdd;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #ffffff24;
+        background: pa.has-hover ? #2a2b2f : #1d1e21;
+        Path {
+            x: 0px;
+            y: 0px;
+            width: 34px;
+            height: 34px;
+            viewbox-width: 34;
+            viewbox-height: 34;
+            // chevron centered inside the 34px button circle
+            commands: "M 20.15 10.7 L 13.85 17 L 20.15 23.3";
+            stroke: #ffffff;
+            stroke-width: 2.2px;
+        }
+        pa := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.scroll-index = max(0, root.clamped-index - 2); }
+        }
+    }
+
+    // next arrow ›
+    if root.clamped-index < root.max-index: Rectangle {
+        x: root.width - 40px;
+        y: 150px;
+        width: 34px;
+        height: 34px;
+        border-radius: 17px;
+        border-width: 1px;
+        border-color: #dcdcdd;
+        drop-shadow-blur: 3px;
+        drop-shadow-color: #ffffff24;
+        background: na.has-hover ? #2a2b2f : #1d1e21;
+        Path {
+            x: 0px;
+            y: 0px;
+            width: 34px;
+            height: 34px;
+            viewbox-width: 34;
+            viewbox-height: 34;
+            commands: "M 13.85 10.7 L 20.15 17 L 13.85 23.3";
+            stroke: #ffffff;
+            stroke-width: 2.2px;
+        }
+        na := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.scroll-index = min(root.max-index, root.clamped-index + 2); }
+        }
+    }
+}
+
+export component ShopPage inherits VerticalLayout {
+    spacing: 0px;
+    alignment: start;
+
+    Rectangle {
+        height: 63px;
+        PageHeader {
+            title: Tr.hdr-shop-title;
+            subtitle: ShopState.status-note != "" ? ShopState.status-note : Tr.hdr-shop-sub;
+        }
+        Rectangle {
+            // 74px in English; grows for longer translations, stays right-aligned
+            x: parent.width - self.width;
+            y: 11px;
+            width: max(74px, refresh-label.preferred-width + 16px);
+            height: 30px;
+            border-radius: 4px;
+            background: ra.pressed ? Theme.chrome-press : (ra.has-hover ? Theme.btn-dark-hover : Theme.btn-dark);
+            refresh-label := Text {
+                width: parent.width;
+                height: parent.height;
+                text: ShopState.loading ? "..." : Tr.c-refresh;
+                color: Theme.text-soft;
+                font-size: 12px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            ra := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { ShopState.refresh(); }
+            }
+        }
+    }
+    Rectangle { height: 15px; }
+    // search field
+    Rectangle {
+        height: 36px;
+        border-radius: 6px;
+        border-width: 1px;
+        border-color: ti.has-focus ? Theme.search-border : Theme.card-border;
+        background: Theme.search-bg;
+        ti := TextInput {
+            x: 23px;
+            y: -1px;
+            width: parent.width - 46px;
+            height: parent.height;
+            text <=> ShopState.query;
+            color: Theme.text;
+            font-size: 13px;
+            vertical-alignment: center;
+            single-line: true;
+            accepted => { ShopState.search-submitted(self.text); }
+        }
+        Text {
+            x: 23px;
+            y: -1px;
+            height: parent.height;
+            text: Tr.shop-search-shop-items-press-enter;
+            color: Theme.text-dim;
+            font-size: 13px;
+            vertical-alignment: center;
+            visible: ShopState.query == "";
+        }
+    }
+    Rectangle { height: 12px; }
+    // 100% free category filter pills (including Free Items)
+    HorizontalLayout {
+        height: 28px;
+        spacing: 8px;
+        alignment: start;
+        Pill { min-w: 48px; text: Tr.c-all; selected: ShopState.category == "All"; clicked => { ShopState.select-category("All"); } }
+        Pill { min-w: 88px; text: Tr.shop-free-items; selected: ShopState.category == "Free Items"; clicked => { ShopState.select-category("Free Items"); } }
+        Pill { min-w: 92px; text: Tr.shop-accessories; selected: ShopState.category == "Accessories"; clicked => { ShopState.select-category("Accessories"); } }
+        Pill { min-w: 78px; text: Tr.shop-clothing; selected: ShopState.category == "Clothing"; clicked => { ShopState.select-category("Clothing"); } }
+        Pill { min-w: 92px; text: Tr.shop-animations; selected: ShopState.category == "Animations"; clicked => { ShopState.select-category("Animations"); } }
+    }
+    ShopRow {
+        heading: Tr.shop-trending;
+        items: ShopState.trending;
+        view-item(id, kind) => { ShopState.view-item(id, kind); }
+    }
+    ShopRow {
+        heading: Tr.shop-best-selling;
+        items: ShopState.best-selling;
+        view-item(id, kind) => { ShopState.view-item(id, kind); }
+    }
+    ShopRow {
+        heading: Tr.shop-newest;
+        items: ShopState.newest;
+        view-item(id, kind) => { ShopState.view-item(id, kind); }
+    }
+}
