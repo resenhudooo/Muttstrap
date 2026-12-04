@@ -115,6 +115,8 @@ pub fn is_inside_install_dir(exe: &Path, install_dir: &Path) -> bool {
 
 /// Copies `src` to `dst` atomically via a `.part` sibling, ensuring all file handles are
 /// `sync_all()`'d and dropped before `fs::rename` (prevents `ERROR_SHARING_VIOLATION`).
+/// Clears read-only attributes on `dst` and falls back to moving `dst` aside if `AccessDenied`
+/// occurs during an in-place upgrade.
 pub fn copy_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
@@ -132,14 +134,36 @@ pub fn copy_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
         return Err(e);
     }
 
-    // Retry briefly in case antivirus holds a transient scan lock on the newly written binary.
+    // Retry briefly in case an exiting process or antivirus holds a transient scan lock.
     let mut last_err = None;
-    for attempt in 0..5 {
+    for attempt in 0..6 {
+        if dst.exists() {
+            let _ = win::set_read_only(dst, false);
+        }
         match fs::rename(&tmp, dst) {
             Ok(()) => return Ok(()),
             Err(e) => {
-                last_err = Some(e);
-                if attempt < 4 {
+                if e.kind() == io::ErrorKind::PermissionDenied && dst.exists() {
+                    let backup = PathBuf::from(format!("{}.{}.old", dst.display(), std::process::id()));
+                    let _ = fs::remove_file(&backup);
+                    if fs::rename(dst, &backup).is_ok() {
+                        match fs::rename(&tmp, dst) {
+                            Ok(()) => {
+                                let _ = fs::remove_file(&backup);
+                                return Ok(());
+                            }
+                            Err(rename_err) => {
+                                let _ = fs::rename(&backup, dst);
+                                last_err = Some(rename_err);
+                            }
+                        }
+                    } else {
+                        last_err = Some(e);
+                    }
+                } else {
+                    last_err = Some(e);
+                }
+                if attempt < 5 {
                     thread::sleep(Duration::from_millis(200));
                 }
             }
@@ -182,7 +206,35 @@ fn detected_bootstrappers_note() -> String {
     )
 }
 
-fn prompt_installer_wizard(default_dir: &Path) -> InstallerChoice {
+fn existing_installed_exe(default_dir: &Path, recorded_dir: Option<&Path>) -> Option<PathBuf> {
+    recorded_dir
+        .map(|d| d.join("Muttstrap.exe"))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            let candidate = default_dir.join("Muttstrap.exe");
+            candidate.is_file().then_some(candidate)
+        })
+}
+
+fn format_already_installed_note(installed_exe: &Path) -> String {
+    format!(
+        "Muttstrap is already installed at {} — click Install to update/repair it, or Run Portable to launch directly without installing.",
+        installed_exe.display()
+    )
+}
+
+fn format_install_copy_error(installed_exe: &Path, err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        format!(
+            "Could not install Muttstrap to {} ({err}).\n\nClose any running Muttstrap instances (check the system tray) or temporarily pause antivirus scanning, then try again.",
+            installed_exe.display()
+        )
+    } else {
+        format!("Could not install Muttstrap: {err}")
+    }
+}
+
+fn prompt_installer_wizard(default_dir: &Path, existing_installed: Option<&Path>) -> InstallerChoice {
     let Ok(win) = InstallerWindow::new() else {
         return InstallerChoice::Install(InstallOptions::silent_defaults(default_dir.to_path_buf()));
     };
@@ -195,6 +247,12 @@ fn prompt_installer_wizard(default_dir: &Path) -> InstallerChoice {
     win.set_install_label(crate::i18n::t(loc, "installer_install").into());
     win.set_app_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
     win.set_install_dir(default_dir.to_string_lossy().as_ref().into());
+    win.set_already_installed_note(
+        existing_installed
+            .map(format_already_installed_note)
+            .unwrap_or_default()
+            .into(),
+    );
     win.set_detected_note(detected_bootstrappers_note().into());
 
     let choice: Rc<RefCell<InstallerChoice>> = Rc::new(RefCell::new(InstallerChoice::Cancel));
@@ -262,21 +320,59 @@ pub fn ensure_installed(args: &[String]) -> Option<i32> {
         return None;
     }
 
+    let existing_installed = existing_installed_exe(&default_dir, recorded_dir.as_deref());
+    let wizard_default_dir = existing_installed
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or(default_dir);
+
     let opts = if wants_silent(args) {
-        InstallOptions::silent_defaults(default_dir)
+        InstallOptions::silent_defaults(wizard_default_dir)
     } else {
-        match prompt_installer_wizard(&default_dir) {
+        match prompt_installer_wizard(&wizard_default_dir, existing_installed.as_deref()) {
             InstallerChoice::Install(o) => o,
-            InstallerChoice::Portable => return None,
+            InstallerChoice::Portable => {
+                // Launch a fresh detached process so Slint never reuses an already-quit event loop.
+                let mut cmd = Command::new(&current_exe);
+                cmd.arg("--portable");
+                for arg in args {
+                    if !arg.trim().eq_ignore_ascii_case("--portable") {
+                        cmd.arg(arg);
+                    }
+                }
+                return match cmd.spawn() {
+                    Ok(_) => {
+                        log::line(LOG_CAT, "Launched portable instance from installer.");
+                        Some(0)
+                    }
+                    Err(e) => {
+                        log::line(LOG_CAT, &format!("Could not spawn portable instance: {e}"));
+                        None
+                    }
+                };
+            }
             InstallerChoice::Cancel => return Some(0),
         }
     };
 
     let installed_exe = opts.install_dir.join("Muttstrap.exe");
-    if let Err(e) = copy_file_atomic(&current_exe, &installed_exe) {
-        log::line(LOG_CAT, &format!("First-run install copy failed: {e}"));
-        win::show_error("Muttstrap Installer", &format!("Could not install Muttstrap: {e}"));
-        return None;
+    if !win::same_exe_path(&current_exe, &installed_exe) {
+        let closed = win::close_other_muttstrap(std::process::id(), &installed_exe);
+        if closed > 0 {
+            log::line(
+                LOG_CAT,
+                &format!("Closed {closed} running Muttstrap instance(s) before updating."),
+            );
+        }
+        if let Err(e) = copy_file_atomic(&current_exe, &installed_exe) {
+            log::line(LOG_CAT, &format!("First-run install copy failed: {e}"));
+            win::show_error(
+                "Muttstrap Installer",
+                &format_install_copy_error(&installed_exe, &e),
+            );
+            return Some(1);
+        }
     }
 
     if let Err(e) = write_uninstall_reg_entries(UNINSTALL_REG_KEY, &opts.install_dir, &installed_exe) {
@@ -597,6 +693,92 @@ mod tests {
         );
 
         win::reparse::delete_hkcu_tree(&subkey).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copy_file_atomic_overwrites_readonly_and_closes_running_lock() {
+        struct KillGuard(Option<std::process::Child>);
+        impl Drop for KillGuard {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("muttstrap-lock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Read-only destination must be overwritten cleanly.
+        let src_ro = dir.join("src_ro.bin");
+        let dst_ro = dir.join("readonly_target.exe");
+        fs::write(&src_ro, b"updated-payload").unwrap();
+        fs::write(&dst_ro, b"old-payload").unwrap();
+        win::set_read_only(&dst_ro, true).unwrap();
+        copy_file_atomic(&src_ro, &dst_ro).unwrap();
+        assert_eq!(fs::read(&dst_ro).unwrap(), b"updated-payload");
+
+        // 2. Running target binary locks dst until close_other_muttstrap terminates it.
+        let windir = std::env::var_os("WINDIR").expect("WINDIR");
+        let cmd_exe = PathBuf::from(windir).join("System32").join("cmd.exe");
+        let target_exe = dir.join(format!("MuttstrapLockTest_{}.exe", std::process::id()));
+        fs::copy(&cmd_exe, &target_exe).unwrap();
+
+        let mut child = KillGuard(Some(
+            win::spawn_hidden_piped(&target_exe, &["/D", "/Q"]).expect("spawn locked target"),
+        ));
+        let child_pid = child.0.as_ref().unwrap().id();
+        // Calling close_other_muttstrap with child_pid excluded must leave it alive (self-protection).
+        assert_eq!(win::close_other_muttstrap(child_pid, &target_exe), 0);
+        assert!(win::is_pid_alive(child_pid));
+
+        // Closing via current PID terminates the running target and releases the image lock.
+        assert_eq!(win::close_other_muttstrap(std::process::id(), &target_exe), 1);
+        let _ = child.0.take().unwrap().wait();
+        assert!(!win::is_pid_alive(child_pid));
+
+        let replacement = dir.join("replacement.bin");
+        fs::write(&replacement, b"fresh-muttstrap-bytes").unwrap();
+        copy_file_atomic(&replacement, &target_exe).unwrap();
+        assert_eq!(fs::read(&target_exe).unwrap(), b"fresh-muttstrap-bytes");
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn existing_install_detection_and_error_hints_work() {
+        let dir = std::env::temp_dir().join(format!("muttstrap-existing-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let default_dir = dir.join("default");
+        let custom_dir = dir.join("custom");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        assert_eq!(existing_installed_exe(&default_dir, None), None);
+        let default_exe = default_dir.join("Muttstrap.exe");
+        fs::write(&default_exe, b"exe").unwrap();
+        assert_eq!(existing_installed_exe(&default_dir, None), Some(default_exe.clone()));
+
+        let custom_exe = custom_dir.join("Muttstrap.exe");
+        fs::write(&custom_exe, b"exe").unwrap();
+        assert_eq!(
+            existing_installed_exe(&default_dir, Some(&custom_dir)),
+            Some(custom_exe.clone())
+        );
+
+        let note = format_already_installed_note(&custom_exe);
+        assert!(note.contains("already installed"));
+        assert!(note.contains("Install to update/repair"));
+        assert!(note.contains("Run Portable"));
+
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let msg = format_install_copy_error(&custom_exe, &denied);
+        assert!(msg.contains("system tray"));
+        assert!(msg.contains("antivirus"));
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

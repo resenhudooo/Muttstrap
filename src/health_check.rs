@@ -23,7 +23,7 @@ pub const URL_CLIENT_SETTINGS: &str =
     "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer";
 pub const URL_SETUP_STUDIO: &str = "https://setup.rbxcdn.com/versionStudio";
 pub const URL_GITHUB_RELEASES: &str =
-    "https://api.github.com/repos/muttstrap/muttstrap/releases/latest";
+    "https://api.github.com/repos/4anti/Muttstrap/releases/latest";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStatus {
@@ -404,6 +404,14 @@ pub fn render(results: &[CheckResult]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn github_releases_url_points_to_4anti_muttstrap() {
+        assert_eq!(
+            URL_GITHUB_RELEASES,
+            "https://api.github.com/repos/4anti/Muttstrap/releases/latest"
+        );
+    }
 
     #[test]
     fn checks_writability_max_path_settings_and_probes_without_weao() {

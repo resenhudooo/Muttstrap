@@ -1152,6 +1152,10 @@ fn import_fast_flags(
     let json = flag_editor::to_json(&final_list);
     flag_editor::write_user_flags(&dest_path, &json, None)
         .map_err(|e| format!("Failed writing fastflags.json: {e}"))?;
+    let active_id =
+        crate::version_profiles::ProfilesState::load(&crate::version_profiles::state_path(dest_app_dir))
+            .active_profile_id;
+    let _ = crate::version_profiles::save_profile_flags(dest_app_dir, &active_id, &json);
     report.imported_flags = added_or_updated;
     Ok(())
 }
@@ -2054,6 +2058,11 @@ pub fn wire_settings_ui(app: &AppWindow, store: &Arc<Settings>) {
     let sync_ffm_ui = |app: &AppWindow, store: &Settings| {
         let sb = app.global::<SettingsBridge>();
         let st = crate::ffm_bridge::refresh_status(store);
+        let primary_label = if store.switch(settings::PRIMARY_INJECTOR_FFM) {
+            "Primary: FFM"
+        } else {
+            "Primary: Muttstrap"
+        };
         let (badge, detail, connected) = if st.running {
             let mode = if st.settings.enforcement_mode.is_empty() {
                 "active"
@@ -2063,7 +2072,7 @@ pub fn wire_settings_ui(app: &AppWindow, store: &Arc<Settings>) {
             (
                 "Connected — Companion Mode",
                 format!(
-                    "FFM.exe running ({mode}) • {} enabled flag(s) • {} preset(s) • Live memory {}",
+                    "FFM.exe running ({mode}) • {primary_label} • {} enabled flag(s) • {} preset(s) • Live memory {}",
                     st.enabled_flag_count,
                     st.preset_count,
                     if crate::ffm_bridge::should_yield_live_memory(store, &st) {
@@ -2078,7 +2087,7 @@ pub fn wire_settings_ui(app: &AppWindow, store: &Arc<Settings>) {
             (
                 "Installed (Idle)",
                 format!(
-                    "Detected ~/.FFlagManager • {} enabled flag(s) • {} preset(s) • Ready to merge & reuse offsets",
+                    "Detected ~/.FFlagManager • {primary_label} • {} enabled flag(s) • {} preset(s) • Ready to merge & reuse offsets",
                     st.enabled_flag_count, st.preset_count
                 ),
                 true,
@@ -2086,7 +2095,9 @@ pub fn wire_settings_ui(app: &AppWindow, store: &Arc<Settings>) {
         } else {
             (
                 "Not Installed (Standalone)",
-                "Optional — Muttstrap injects FastFlags in memory standalone. Install FFM (~/.FFlagManager) only if you want companion mode.".into(),
+                format!(
+                    "{primary_label} • Optional — Muttstrap injects FastFlags in memory standalone. Install FFM (~/.FFlagManager) only if you want companion mode."
+                ),
                 false,
             )
         };

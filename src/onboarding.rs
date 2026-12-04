@@ -16,6 +16,10 @@ fn ffm_notice_pending(store: &Settings) -> bool {
     !store.switch(settings::FFM_NOTICE_ACK) && crate::ffm_bridge::status(store).installed
 }
 
+pub fn is_pending(store: &Settings) -> bool {
+    !store.switch(settings::WELCOME_SEEN) || ffm_notice_pending(store)
+}
+
 fn open_step(app: &AppWindow, step: i32) {
     let o = app.global::<OnboardingState>();
     if o.get_step() != 0 {
@@ -56,6 +60,14 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
                 store.set(settings::WELCOME_SEEN.0, serde_json::Value::Bool(true));
                 let _ = store.save();
                 schedule_ffm_notice(&app, &store);
+            }
+            if (step == 1 && !ffm_notice_pending(&store)) || step == 2 {
+                let (weak_c, store_c) = (app.as_weak(), store.clone());
+                slint::Timer::single_shot(Duration::from_millis(350), move || {
+                    if let Some(a) = weak_c.upgrade() {
+                        let _ = crate::ffm_bridge::maybe_prompt_conflict(&a, &store_c, "Startup");
+                    }
+                });
             }
         });
     }

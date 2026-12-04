@@ -1,0 +1,185 @@
+// Standalone Background FFM Conflict Dialog overlay.
+// Wave 2 mounts `if FfmConflictState.mode != 0: FfmConflictDialog { ... }` in ui/app.slint
+// and exports `FfmConflictState`. State & actions mirror `SettingsBridge` so `ffm_bridge::wire_conflict_dialog`
+// works seamlessly across Wave 1 and Wave 2.
+import { Theme } from "theme.slint";
+import { LightButton, DarkButton } from "controls.slint";
+import { SettingsBridge } from "pages/settings.slint";
+
+export global FfmConflictState {
+    // 0 = closed, 1 = FFM is primary injector, 2 = Muttstrap is primary injector & FFM is running
+    in-out property <int> mode <=> SettingsBridge.ffm-conflict-mode;
+    in-out property <string> context <=> SettingsBridge.ffm-conflict-context;
+    in-out property <string> status <=> SettingsBridge.ffm-conflict-status;
+    in-out property <bool> busy <=> SettingsBridge.ffm-conflict-busy;
+    callback dismiss();
+    callback close-ffm();
+    callback switch-to-muttstrap();
+    callback keep-ffm-primary();
+    callback ignore-session();
+}
+
+export component FfmConflictDialog inherits Rectangle {
+    background: #000000b0;
+    WindowMoveArea {
+        width: parent.width;
+        height: parent.height;
+    }
+
+    card := Rectangle {
+        width: min(540px, parent.width - 32px);
+        height: min(body.preferred-height + 4px, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: FfmConflictState.mode == 1 ? #38bdf866 : #f8717188;
+        background: #232327f7;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #000000aa;
+        clip: true;
+
+        WindowMoveArea {
+            width: parent.width;
+            height: parent.height;
+        }
+
+        // Top accent bar
+        Rectangle {
+            y: 0px;
+            height: 3px;
+            background: FfmConflictState.mode == 1
+                ? @linear-gradient(90deg, #0ea5e9 0%, #00d4aa 100%)
+                : @linear-gradient(90deg, #ef4444 0%, #f59e0b 100%);
+        }
+
+        body := VerticalLayout {
+            padding: 24px;
+            padding-top: 24px;
+            padding-bottom: 18px;
+            spacing: 14px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 20px;
+                    background: FfmConflictState.mode == 1 ? #0ea5e926 : #ef444426;
+                    border-width: 1px;
+                    border-color: FfmConflictState.mode == 1 ? #38bdf888 : #f8717188;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "!";
+                        color: FfmConflictState.mode == 1 ? #7dd3fc : #fca5a5;
+                        font-size: 20px;
+                        font-weight: 800;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: FfmConflictState.mode == 1
+                            ? "FFM is your primary FastFlag injector"
+                            : "FFM is running in the background";
+                        color: Theme.text;
+                        font-size: 16.5px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: FfmConflictState.context != ""
+                            ? "Detected during: " + FfmConflictState.context
+                            : "FFlag Manager (FFM.exe) conflict check";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                    }
+                }
+            }
+
+            Text {
+                text: FfmConflictState.mode == 1
+                    ? "FFM is your main FastFlag injector — please edit or clear FastFlags inside FFM. Muttstrap currently skips writing ClientAppSettings.json and yields Live Memory to FFM."
+                    : "FFM is running in the background while Muttstrap is set as your primary FastFlag injector. FFM may overwrite Muttstrap's ClientAppSettings.json or live memory flags.";
+                color: Theme.text-soft;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            if FfmConflictState.status != "": Rectangle {
+                border-radius: 6px;
+                background: #ffffff0c;
+                border-width: 1px;
+                border-color: #ffffff1f;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: FfmConflictState.status;
+                        color: #fde68a;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: #ffffff14; }
+
+            if FfmConflictState.mode == 1: HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                DarkButton {
+                    text: "Switch primary to Muttstrap";
+                    clicked => {
+                        SettingsBridge.ffm-conflict-switch-muttstrap();
+                        FfmConflictState.switch-to-muttstrap();
+                    }
+                }
+                LightButton {
+                    text: "OK / Got it";
+                    clicked => {
+                        SettingsBridge.ffm-conflict-dismiss();
+                        FfmConflictState.dismiss();
+                    }
+                }
+            }
+
+            if FfmConflictState.mode == 2: HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                DarkButton {
+                    text: "Ignore for this session";
+                    clicked => {
+                        if !FfmConflictState.busy {
+                            SettingsBridge.ffm-conflict-ignore-session();
+                            FfmConflictState.ignore-session();
+                        }
+                    }
+                }
+                DarkButton {
+                    text: "Keep FFM as primary";
+                    clicked => {
+                        if !FfmConflictState.busy {
+                            SettingsBridge.ffm-conflict-keep-ffm();
+                            FfmConflictState.keep-ffm-primary();
+                        }
+                    }
+                }
+                LightButton {
+                    text: FfmConflictState.busy ? "Closing FFM..." : "Close FFM now";
+                    clicked => {
+                        if !FfmConflictState.busy {
+                            SettingsBridge.ffm-conflict-close-ffm();
+                            FfmConflictState.close-ffm();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

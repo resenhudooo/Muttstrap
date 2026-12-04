@@ -11,6 +11,9 @@ const MAX_REDIRECTS: usize = 8;
 const MAX_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EXE_BYTES: u64 = 256 * 1024 * 1024;
 
+pub const SECURE_PROTOCOL_TLS1_2: u32 = 0x0000_0800;
+pub const SECURE_PROTOCOL_TLS1_2_AND_1_3: u32 = 0x0000_2800;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpsParts {
     pub host: String,
@@ -67,9 +70,40 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+pub fn format_win32_error(ctx: &str, code: u32) -> String {
+    let hint = match code {
+        12175 => {
+            " — TLS handshake failed. On Windows 10, ensure TLS 1.2 is enabled, check your system clock, or pause antivirus/VPN HTTPS scanning."
+        }
+        12157 => {
+            " — Secure channel (SChannel) TLS error. Verify TLS 1.2 is enabled in Windows 10 Internet Options and check proxy/antivirus interference."
+        }
+        12029 => {
+            " — Could not connect to GitHub. Check your internet connection, Windows proxy/VPN settings, or firewall/SmartScreen."
+        }
+        12002 => {
+            " — Connection timed out. Check your internet connection, proxy/VPN settings, or firewall."
+        }
+        12007 => {
+            " — DNS lookup failed. Check your internet connection, DNS settings, or VPN/proxy."
+        }
+        12037 | 12038 | 12044 | 12045 | 12057 => {
+            " — SSL certificate check failed. Verify your Windows date/time, root certificates (Windows Update), or proxy/antivirus SSL inspection."
+        }
+        12015 | 12017 | 12152 => {
+            " — Download interrupted or blocked. Check proxy authentication, firewall, or antivirus/SmartScreen."
+        }
+        5 | 225 => {
+            " — Blocked by permissions, antivirus, or Windows Defender SmartScreen (click 'More info' -> 'Run anyway' if prompted)."
+        }
+        _ => "",
+    };
+    format!("{ctx} (WinHTTP error {code}){hint}")
+}
+
 fn last_win32_err(ctx: &str) -> String {
     let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-    format!("{ctx} (WinHTTP error {code})")
+    format_win32_error(ctx, code)
 }
 
 struct Handle(*mut c_void);
@@ -140,18 +174,41 @@ fn query_location_header(req: *mut c_void) -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buf[..len_u16]).trim_matches('\0').to_owned())
 }
 
+unsafe fn open_session_handle(ua_w: &[u16]) -> *mut c_void {
+    let h = WinHttpOpen(ua_w.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0);
+    if !h.is_null() {
+        return h;
+    }
+    WinHttpOpen(ua_w.as_ptr(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, null(), null(), 0)
+}
+
+unsafe fn configure_secure_protocols(session: *mut c_void) {
+    // Prefer TLS 1.2 + TLS 1.3 (0x2800), falling back to TLS 1.2 (0x0800) on older Windows 10 builds
+    // that reject the TLS 1.3 flag with ERROR_INVALID_PARAMETER / ERROR_WINHTTP_INVALID_OPTION.
+    for mut proto in [SECURE_PROTOCOL_TLS1_2_AND_1_3, SECURE_PROTOCOL_TLS1_2] {
+        let ok = WinHttpSetOption(
+            session,
+            WINHTTP_OPTION_SECURE_PROTOCOLS,
+            (&raw mut proto).cast::<c_void>(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        if ok != 0 {
+            break;
+        }
+    }
+}
+
 fn open_https_stream(
     initial_url: &str,
     accept_header: Option<&str>,
     cancel: &AtomicBool,
 ) -> Result<(Handle, Handle, Handle, Option<u64>), String> {
     let ua_w = wide(USER_AGENT);
-    let session = Handle(unsafe {
-        WinHttpOpen(ua_w.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0)
-    });
+    let session = Handle(unsafe { open_session_handle(&ua_w) });
     if session.0.is_null() {
         return Err(last_win32_err("Opening WinHTTP session"));
     }
+    unsafe { configure_secure_protocols(session.0) };
     let _ = unsafe { WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 60_000) };
 
     let mut current_url = initial_url.to_owned();
@@ -326,5 +383,22 @@ mod tests {
             resolve_redirect_url("https://github.com/a", "/releases/download/v1/Muttstrap.exe").unwrap(),
             "https://github.com/releases/download/v1/Muttstrap.exe"
         );
+    }
+
+    #[test]
+    fn exposes_tls12_fallback_flags_and_enriches_win10_errors() {
+        assert_eq!(SECURE_PROTOCOL_TLS1_2_AND_1_3, 0x0000_2800);
+        assert_eq!(SECURE_PROTOCOL_TLS1_2, 0x0000_0800);
+
+        let tls_err = format_win32_error("Sending HTTPS request", 12175);
+        assert!(tls_err.contains("WinHTTP error 12175"));
+        assert!(tls_err.contains("TLS 1.2"));
+
+        let conn_err = format_win32_error("Sending HTTPS request", 12029);
+        assert!(conn_err.contains("WinHTTP error 12029"));
+        assert!(conn_err.contains("proxy") && conn_err.contains("SmartScreen"));
+
+        let generic = format_win32_error("Reading HTTP status code", 99999);
+        assert_eq!(generic, "Reading HTTP status code (WinHTTP error 99999)");
     }
 }

@@ -8,11 +8,13 @@ export global UpdateState {
     // "idle" (before the first check, shown as Checking) | "checking" | "current" | "available" | "downloading"
     // | "error" | "off" (checks switched off / unsigned dev build)
     in-out property <string> status: "idle";
-    in-out property <string> current-version: "v1.0.0";
+    in-out property <string> current-version: "v1.1.0";
     in-out property <string> latest-version;
     in-out property <string> notes;
     // error / progress text shown in the dialog (empty = the default restart note)
     in-out property <string> message;
+    // concise failure cause shown on the Can't check pill tooltip/subtitle
+    in-out property <string> error-detail;
     in-out property <bool> dialog-open: false;
     callback check();
     callback install();
@@ -97,12 +99,41 @@ export component UpdatePill inherits Rectangle {
     }
     ta := TouchArea {
         mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover && root.st == "error" && UpdateState.error-detail != "") {
+                err-tip.show();
+            } else {
+                err-tip.close();
+            }
+        }
         clicked => {
             if (UpdateState.status == "available") {
                 UpdateState.dialog-open = true;
             } else if (UpdateState.status != "checking" && UpdateState.status != "downloading") {
+                err-tip.close();
                 UpdateState.check();
             }
+        }
+    }
+    err-tip := PopupWindow {
+        x: 0px;
+        y: root.height + 6px;
+        width: 280px;
+        height: err-col.preferred-height;
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #ef444466;
+            background: #24181af7;
+            drop-shadow-blur: 14px;
+            drop-shadow-color: #00000099;
+        }
+        err-col := VerticalLayout {
+            padding: 10px;
+            spacing: 4px;
+            Text { text: "Update check failed"; color: #fca5a5; font-size: 11px; font-weight: 700; }
+            Text { text: UpdateState.error-detail; color: Theme.text; font-size: 11px; wrap: word-wrap; }
+            Text { text: "Click pill to retry now (auto-retries in background)."; color: Theme.text-muted; font-size: 10px; wrap: word-wrap; }
         }
     }
 }

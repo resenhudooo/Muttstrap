@@ -3,7 +3,10 @@
 //! Zero cross-process memory writes (`PROCESS_SET_INFORMATION` only for EcoQoS/priority).
 use crate::window_tiler::Rect;
 use std::ptr;
-use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, INVALID_HANDLE_VALUE, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -69,6 +72,32 @@ pub fn primary_work_area() -> Rect {
     } else {
         Rect { x: 0, y: 0, w: 1920, h: 1080 }
     }
+}
+
+/// Primary monitor working area (excluding taskbar) in exact physical pixels via
+/// `MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)` and `GetMonitorInfoW`,
+/// falling back to [`primary_work_area`] if unavailable.
+pub fn primary_monitor_work_area() -> Rect {
+    // SAFETY: `MONITORINFO::cbSize` is initialized before calling `GetMonitorInfoW`.
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if !hmon.is_null() {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmon, &mut mi) != 0
+                && mi.rcWork.right > mi.rcWork.left
+                && mi.rcWork.bottom > mi.rcWork.top
+            {
+                return Rect {
+                    x: mi.rcWork.left,
+                    y: mi.rcWork.top,
+                    w: mi.rcWork.right - mi.rcWork.left,
+                    h: mi.rcWork.bottom - mi.rcWork.top,
+                };
+            }
+        }
+    }
+    primary_work_area()
 }
 
 /// Enumerates visible top-level `RobloxPlayerBeta.exe` main windows matching `WINDOWSCLIENT*` /

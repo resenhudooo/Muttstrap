@@ -1,5 +1,5 @@
 // Flag Presets page: 56 free sanitized built-in presets across 19 games, plus the user's own presets.
-// Own presets have a game (or Global), an Auto-run switch (several can run at once) and a full editor
+// Own presets have a game (or Global), an Auto-execute switch (several can run at once) and a full editor
 // with per-flag on/off, paste, export and FFM-style merge. Logic: src/presets.rs, src/preset_editor.rs,
 // src/auto_presets.rs.
 import { Theme } from "../theme.slint";
@@ -12,12 +12,14 @@ export struct PresetGameRow {
     tag: string,
     name: string,
     versions: int,
+    match-hint: string,
 }
 
 export struct PresetVariantRow {
     preset-id: string,
     label: string,
     flag-count: int,
+    match-hint: string,
 }
 
 export struct GameProfileRow {
@@ -38,9 +40,11 @@ export struct MyPresetRow {
     flag-count: int,
     on-count: int,
     auto-run: bool,
+    hidden: bool,
+    match-hint: string,
 }
 
-// a running (Auto-run) preset in the strip at the top of the window
+// a running (Auto-execute) preset in the strip at the top of the window
 export struct ActiveChip {
     id: string,
     name: string,
@@ -86,8 +90,11 @@ export global PresetFlagsPrefs {
     in-out property <[MyPresetRow]> my-global;
     in-out property <[MyPresetRow]> my-games;
     in-out property <[MyPresetRow]> my-game;      // presets for the open game (selected-tag)
-    in-out property <[MyPresetRow]> my-auto;      // presets with Auto-run on
-    // list tabs on the main page: 0 = Auto-run, 1 = My presets, 2 = Imported, 3 = Merge
+    in-out property <[MyPresetRow]> my-auto;      // presets with Auto-execute on
+    in-out property <[MyPresetRow]> my-hidden;    // presets removed from My presets (kept on disk)
+    in-out property <int> hidden-count: 0;
+    in-out property <bool> show-hidden: false;
+    // list tabs on the main page: 0 = Auto-execute, 1 = My presets, 2 = Imported, 3 = Merge
     in-out property <int> list-tab: 0;
     in-out property <[ImportedSet]> imported;
     in-out property <bool> imported-busy;
@@ -110,6 +117,7 @@ export global PresetFlagsPrefs {
     in-out property <string> edit-msg;
     in-out property <bool> edit-msg-error;
     in-out property <bool> edit-dirty;
+    in-out property <bool> edit-confirm-clear: false;
     in-out property <int> edit-total;
     in-out property <int> edit-on;
     in-out property <string> edit-panel: "";   // "" | "paste"
@@ -142,6 +150,8 @@ export global PresetFlagsPrefs {
     callback back-to-games();
     callback apply-preset(string);
     callback delete-user-preset(string);
+    callback hide-user-preset(string, bool);
+    callback load-preset-to-editor(string);
     callback import-ffm-preset(string);
     callback add-game-profile();
     callback delete-game-profile(string);
@@ -165,6 +175,7 @@ export global PresetFlagsPrefs {
     callback edit-set-value(string, string);
     callback edit-toggle-flag(string, bool);
     callback edit-remove-flag(string);
+    callback edit-clear-all();
     callback open-panel(string);
     callback paste-apply();
     callback import-file();
@@ -356,17 +367,61 @@ component StatusBanner inherits Rectangle {
     }
 }
 
-// One of the user's presets: colour bar, name, game badge, flag count, Auto-run switch, Edit.
+component ContextMenuRow inherits Rectangle {
+    in property <string> label;
+    in property <color> text-color: Theme.text;
+    in property <color> hover-bg: #ffffff14;
+    callback clicked();
+    height: 30px;
+    border-radius: 5px;
+    background: mta.has-hover ? root.hover-bg : transparent;
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        height: parent.height;
+        text: root.label;
+        color: root.text-color;
+        font-size: 11.5px;
+        font-weight: 500;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    mta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// One of the user's presets: colour bar, name, game badge, flag count, Auto-execute switch, quick actions & right-click menu.
 component MyPresetCard inherits Rectangle {
     in property <MyPresetRow> item;
-    height: 54px;
+    property <length> menu-x: 0px;
+    property <length> menu-y: 0px;
+    property <bool> confirm-delete: false;
+    property <bool> last-was-right: false;
+    height: root.item.match-hint != "" ? 66px : 54px;
     border-radius: 7px;
     background: ta.has-hover ? #343437d9 : #2d2d30d9;
     border-width: 1px;
     border-color: root.item.auto-run ? root.item.color.with-alpha(0.55) : #3a3a3e;
     ta := TouchArea {
         mouse-cursor: pointer;
-        clicked => { PresetFlagsPrefs.edit-preset(root.item.id); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) {
+                root.last-was-right = (e.button == PointerEventButton.right);
+                if (e.button == PointerEventButton.right) {
+                    root.confirm-delete = false;
+                    root.menu-x = clamp(self.mouse-x, 8px, max(8px, root.width - 244px));
+                    root.menu-y = clamp(self.mouse-y, 4px, root.height - 4px);
+                    ctx-menu.show();
+                }
+            }
+        }
+        clicked => {
+            if (!root.last-was-right) {
+                PresetFlagsPrefs.edit-preset(root.item.id);
+            }
+        }
     }
     Rectangle {
         x: 0px;
@@ -379,7 +434,7 @@ component MyPresetCard inherits Rectangle {
     HorizontalLayout {
         padding-left: 16px;
         padding-right: 12px;
-        spacing: 12px;
+        spacing: 10px;
         VerticalLayout {
             alignment: center;
             spacing: 4px;
@@ -389,6 +444,7 @@ component MyPresetCard inherits Rectangle {
                 spacing: 6px;
                 alignment: start;
                 Badge { text: root.item.is-global ? "GLOBAL" : root.item.scope-label; tint: root.item.is-global ? #7fa2ff : #f59e0b; }
+                if root.item.hidden: Badge { text: "HIDDEN"; tint: #9ca3af; }
                 Text {
                     text: root.item.flag-count == root.item.on-count ? root.item.flag-count + " flags" : root.item.on-count + " of " + root.item.flag-count + " flags on";
                     color: Theme.text-muted;
@@ -396,8 +452,15 @@ component MyPresetCard inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+            if root.item.match-hint != "": Text {
+                text: root.item.match-hint;
+                color: #7fa2ff;
+                font-size: 10px;
+                font-weight: 600;
+                overflow: elide;
+            }
         }
-        VerticalLayout {
+        if !root.item.hidden: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             HorizontalLayout {
@@ -405,7 +468,7 @@ component MyPresetCard inherits Rectangle {
                 alignment: end;
                 Text {
                     horizontal-stretch: 0;
-                    text: root.item.auto-run ? "Auto-run ON" : "Auto-run";
+                    text: root.item.auto-run ? "Auto-execute ON" : "Auto-execute";
                     color: root.item.auto-run ? #86efac : Theme.text-muted;
                     font-size: 10.5px;
                     font-weight: 600;
@@ -420,13 +483,199 @@ component MyPresetCard inherits Rectangle {
                 }
             }
         }
-        VerticalLayout {
+        if !root.item.hidden: VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
             DarkButton {
                 height: 28px;
                 text: "Edit";
                 clicked => { PresetFlagsPrefs.edit-preset(root.item.id); }
+            }
+        }
+        if !root.item.hidden: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: rm-ta.has-hover ? #f59e0b80 : Theme.dark-btn-border;
+                background: rm-ta.has-hover ? #f59e0b1f : Theme.dark-btn;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "×";
+                    color: rm-ta.has-hover ? #fde68a : Theme.text-muted;
+                    font-size: 15px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                rm-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { PresetFlagsPrefs.hide-user-preset(root.item.id, true); }
+                }
+            }
+        }
+        if root.item.hidden: VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            LightButton {
+                height: 28px;
+                text: "Restore";
+                clicked => { PresetFlagsPrefs.hide-user-preset(root.item.id, false); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 28px;
+                height: 28px;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: Theme.dark-btn-border;
+                background: more-ta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn;
+                Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "⋯";
+                    color: Theme.text;
+                    font-size: 14px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                more-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.confirm-delete = false;
+                        root.menu-x = max(8px, root.width - 244px);
+                        root.menu-y = root.height - 4px;
+                        ctx-menu.show();
+                    }
+                }
+            }
+        }
+    }
+
+    ctx-menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: 236px;
+        height: menu-col.preferred-height;
+        close-policy: PopupClosePolicy.close-on-click-outside;
+        Rectangle {
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #46464e;
+            background: #222227f8;
+            drop-shadow-blur: 16px;
+            drop-shadow-color: #000000b8;
+        }
+        menu-col := VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+            ContextMenuRow {
+                label: "Show / Load into FastFlag Editor";
+                clicked => {
+                    PresetFlagsPrefs.load-preset-to-editor(root.item.id);
+                    ctx-menu.close();
+                }
+            }
+            ContextMenuRow {
+                label: "Edit";
+                clicked => {
+                    PresetFlagsPrefs.edit-preset(root.item.id);
+                    ctx-menu.close();
+                }
+            }
+            if !root.item.hidden: ContextMenuRow {
+                label: root.item.auto-run ? "Disable Auto-execute" : "Enable Auto-execute";
+                text-color: root.item.auto-run ? #fde68a : #86efac;
+                clicked => {
+                    PresetFlagsPrefs.set-auto-run(root.item.id, !root.item.auto-run);
+                    ctx-menu.close();
+                }
+            }
+            ContextMenuRow {
+                label: root.item.hidden ? "Restore to My presets" : "Remove from My presets";
+                clicked => {
+                    PresetFlagsPrefs.hide-user-preset(root.item.id, !root.item.hidden);
+                    ctx-menu.close();
+                }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            if !root.confirm-delete: ContextMenuRow {
+                label: "Delete completely";
+                text-color: #fca5a5;
+                hover-bg: #ef444426;
+                clicked => { root.confirm-delete = true; }
+            }
+            if root.confirm-delete: Rectangle {
+                border-radius: 6px;
+                background: #450a0a88;
+                border-width: 1px;
+                border-color: #ef444466;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        text: "Delete permanently from disk?";
+                        color: #fca5a5;
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: del-c.has-hover ? #dc2626 : #ef4444;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Delete";
+                                color: #ffffff;
+                                font-size: 11px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            del-c := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.confirm-delete = false;
+                                    PresetFlagsPrefs.delete-user-preset(root.item.id);
+                                    ctx-menu.close();
+                                }
+                            }
+                        }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            border-radius: 4px;
+                            background: can-c.has-hover ? #ffffff18 : #ffffff0c;
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "Cancel";
+                                color: Theme.text;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            can-c := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.confirm-delete = false; }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -458,7 +707,7 @@ component TabPill inherits Rectangle {
     }
 }
 
-// A flag list from FFM or another bootstrapper: open it as a new preset, or save it straight as Auto-run.
+// A flag list from FFM or another bootstrapper: open it as a new preset, or save it straight as Auto-execute.
 component ImportedCard inherits Rectangle {
     in property <ImportedSet> item;
     in property <int> index;
@@ -500,7 +749,7 @@ component ImportedCard inherits Rectangle {
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 0;
-            LightButton { height: 28px; text: "Use with Auto-run"; clicked => { PresetFlagsPrefs.autorun-imported(root.index); } }
+            LightButton { height: 28px; text: "Use with Auto-execute"; clicked => { PresetFlagsPrefs.autorun-imported(root.index); } }
         }
     }
 }
@@ -518,6 +767,7 @@ component PresetRow inherits Rectangle {
     in property <string> tag;
     in property <string> name;
     in property <int> versions;
+    in property <string> match-hint: "";
     callback clicked;
     height: 74px;
     border-radius: 6px;
@@ -550,8 +800,16 @@ component PresetRow inherits Rectangle {
                 : @image-url("../../assets/games/allgame.png");
         }
     }
-    Text { x: 79px; y: 19px; text: root.name; color: Theme.text; font-size: 13px; font-weight: 600; }
-    Text { x: 79px; y: 40px; text: root.versions == 1 ? Tr.pre-1-version : root.versions + Tr.pre-versions; color: #888890; font-size: 10px; }
+    Text { x: 79px; y: 19px; width: root.width - 120px; text: root.name; color: Theme.text; font-size: 13px; font-weight: 600; overflow: elide; }
+    HorizontalLayout {
+        x: 79px;
+        y: 40px;
+        width: root.width - 120px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: root.versions == 1 ? Tr.pre-1-version : root.versions + Tr.pre-versions; color: #888890; font-size: 10px; vertical-alignment: center; }
+        if root.match-hint != "": Text { text: "·  " + root.match-hint; color: #7fa2ff; font-size: 10px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+    }
     Path {
         x: root.width - 33px;
         y: 28px;
@@ -572,9 +830,10 @@ component VariantCard inherits Rectangle {
     in property <string> label;
     in property <string> preset-id;
     in property <int> flag-count;
+    in property <string> match-hint: "";
     callback apply();
     callback customize();
-    height: 68px;
+    height: root.match-hint != "" ? 76px : 68px;
     border-radius: 6px;
     border-width: 1px;
     border-color: #353535;
@@ -589,6 +848,7 @@ component VariantCard inherits Rectangle {
             spacing: 4px;
             Text { text: root.label; color: Theme.text; font-size: 13px; font-weight: 600; }
             Text { text: root.preset-id + "  •  " + root.flag-count + Tr.pre-sanitized-flags; color: Theme.text-muted; font-size: 10px; }
+            if root.match-hint != "": Text { text: root.match-hint; color: #7fa2ff; font-size: 10px; font-weight: 600; overflow: elide; }
         }
         VerticalLayout {
             alignment: center;
@@ -959,7 +1219,7 @@ component PresetEditorView inherits VerticalLayout {
                 spacing: 6px;
                 alignment: start;
                 Badge { text: PresetFlagsPrefs.edit-scope; tint: PresetFlagsPrefs.edit-scope == "Global (every game)" ? #7fa2ff : #f59e0b; }
-                if PresetFlagsPrefs.edit-auto-run: Badge { text: "AUTO-RUN"; tint: #22c55e; }
+                if PresetFlagsPrefs.edit-auto-run: Badge { text: "AUTO-EXECUTE"; tint: #22c55e; }
                 if PresetFlagsPrefs.edit-dirty: Badge { text: "UNSAVED"; tint: #ef4444; }
             }
         }
@@ -1039,7 +1299,7 @@ component PresetEditorView inherits VerticalLayout {
                     Text { text: "Applies to"; color: Theme.text-soft; font-size: 11.5px; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
-                        HelpTip { text: "Global = used in every game. Pick a game = only used in that game (Muttstrap recognises it by name when you join, or by the Place IDs below). \"Other game\" = any game not in the list: type its Place ID, the number in the game's Roblox link (roblox.com/games/THIS-NUMBER/...)."; }
+                        HelpTip { text: Tr.help-pre-scope; }
                     }
                 }
                 ScrollCombo {
@@ -1072,10 +1332,10 @@ component PresetEditorView inherits VerticalLayout {
                     width: 110px;
                     spacing: 6px;
                     alignment: start;
-                    Text { text: "Auto-run"; color: Theme.text-soft; font-size: 11.5px; vertical-alignment: center; }
+                    Text { text: "Auto-execute"; color: Theme.text-soft; font-size: 11.5px; vertical-alignment: center; }
                     VerticalLayout {
                         alignment: center;
-                        HelpTip { text: "ON = Muttstrap adds these flags by itself every time you launch Roblox (Global) or launch/join this preset's game. You can switch on as many presets as you want; they stack. If two presets set the same flag, the game one beats the global one. The strip at the top of the window always shows what's running."; }
+                        HelpTip { text: Tr.help-pre-auto-execute; }
                     }
                 }
                 VerticalLayout {
@@ -1127,9 +1387,55 @@ component PresetEditorView inherits VerticalLayout {
                 alignment: start;
                 LightButton { height: 28px; text: "Import file"; clicked => { PresetFlagsPrefs.import-file(); } }
                 DarkButton { height: 28px; text: "Export"; clicked => { PresetFlagsPrefs.export-editor(); } }
+                if !PresetFlagsPrefs.edit-confirm-clear: DarkButton {
+                    height: 28px;
+                    text: "Delete all flags";
+                    opacity: PresetFlagsPrefs.edit-total > 0 ? 1.0 : 0.45;
+                    clicked => {
+                        if (PresetFlagsPrefs.edit-total > 0) {
+                            PresetFlagsPrefs.edit-confirm-clear = true;
+                        }
+                    }
+                }
+                if PresetFlagsPrefs.edit-confirm-clear: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: "Clear " + PresetFlagsPrefs.edit-total + " flags?";
+                        color: #fca5a5;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 28px;
+                        width: conf-t.preferred-width + 20px;
+                        border-radius: 5px;
+                        background: conf-ta.has-hover ? #dc2626 : #ef4444;
+                        conf-t := Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "Confirm clear";
+                            color: #ffffff;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        conf-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { PresetFlagsPrefs.edit-clear-all(); }
+                        }
+                    }
+                    DarkButton {
+                        height: 28px;
+                        text: "Cancel";
+                        clicked => { PresetFlagsPrefs.edit-confirm-clear = false; }
+                    }
+                }
                 VerticalLayout {
                     alignment: center;
-                    HelpTip { text: "Import file reads flags from almost anything: .json from Roblox, Bloxstrap or FFM (any FFM export, binds are ignored), FFM base64 codes, .txt lists like FFlagName=True. Export saves the switched-on flags as a .json file (and copies them) so you can share them or load them in FFM/Bloxstrap."; }
+                    HelpTip { text: Tr.help-pre-import-export; }
                 }
             }
 
@@ -1223,7 +1529,7 @@ component GameListView inherits VerticalLayout {
             x: 0px;
             width: parent.width - 360px;
             height: parent.height;
-            text: "Ready-made flag packs per game, plus your own. Switch on Auto-run and they apply every time you play.";
+            text: "Ready-made flag packs per game, plus your own. Switch on Auto-execute and they apply every time you play.";
             color: Theme.text-muted;
             font-size: 12px;
             vertical-alignment: center;
@@ -1287,7 +1593,7 @@ component GameListView inherits VerticalLayout {
             spacing: 10px;
             HorizontalLayout {
                 spacing: 6px;
-                TabPill { text: "⚡ Auto-run (" + PresetFlagsPrefs.my-auto.length + ")"; active: PresetFlagsPrefs.list-tab == 0; clicked => { PresetFlagsPrefs.list-tab = 0; } }
+                TabPill { text: "⚡ Auto-execute (" + PresetFlagsPrefs.my-auto.length + ")"; active: PresetFlagsPrefs.list-tab == 0; clicked => { PresetFlagsPrefs.list-tab = 0; } }
                 TabPill { text: "My presets (" + (PresetFlagsPrefs.my-global.length + PresetFlagsPrefs.my-games.length) + ")"; active: PresetFlagsPrefs.list-tab == 1; clicked => { PresetFlagsPrefs.list-tab = 1; } }
                 TabPill {
                     text: "Imported from FFM & bootstrappers";
@@ -1307,7 +1613,7 @@ component GameListView inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center;
-                    HelpTip { text: "Auto-run: only the presets Muttstrap applies by itself when Roblox starts. My presets: every preset you made, on or off. Imported: flag lists found in FFM and other bootstrappers (Bloxstrap, Fishstrap, ...) on this PC; pick one to turn it into a preset. Merge: combine two presets into a new one."; }
+                    HelpTip { text: Tr.help-pre-tabs; }
                 }
                 Rectangle { horizontal-stretch: 1; }
                 if PresetFlagsPrefs.list-tab < 2: DarkButton { height: 30px; text: "Save current flags as preset"; clicked => { PresetFlagsPrefs.new-from-current(); } }
@@ -1316,9 +1622,9 @@ component GameListView inherits VerticalLayout {
             }
             Rectangle { height: 1px; background: Theme.divider; }
 
-            // 0: Auto-run only
+            // 0: Auto-execute only
             if PresetFlagsPrefs.list-tab == 0 && PresetFlagsPrefs.my-auto.length == 0: Text {
-                text: "Nothing runs automatically yet. Open My presets (or Imported) and switch Auto-run on for the ones you want every time you play.";
+                text: "Nothing runs automatically yet. Open My presets (or Imported) and switch Auto-execute on for the ones you want every time you play.";
                 color: Theme.text-muted;
                 font-size: 11.5px;
                 wrap: word-wrap;
@@ -1329,8 +1635,35 @@ component GameListView inherits VerticalLayout {
             }
 
             // 1: everything the user made
+            if PresetFlagsPrefs.list-tab == 1 && PresetFlagsPrefs.hidden-count > 0: HorizontalLayout {
+                alignment: end;
+                Rectangle {
+                    height: 24px;
+                    width: sh-t.preferred-width + 20px;
+                    border-radius: 12px;
+                    border-width: 1px;
+                    border-color: PresetFlagsPrefs.show-hidden ? #7fa2ff80 : #3a3a42;
+                    background: PresetFlagsPrefs.show-hidden ? #7fa2ff1f : (sh-ta.has-hover ? #ffffff12 : #ffffff08);
+                    sh-t := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: (PresetFlagsPrefs.show-hidden ? "Hide hidden (" : "Show hidden (") + PresetFlagsPrefs.hidden-count + ")";
+                        color: PresetFlagsPrefs.show-hidden ? #9db6ff : Theme.text-muted;
+                        font-size: 10.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    sh-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { PresetFlagsPrefs.show-hidden = !PresetFlagsPrefs.show-hidden; }
+                    }
+                }
+            }
             if PresetFlagsPrefs.list-tab == 1 && PresetFlagsPrefs.my-global.length + PresetFlagsPrefs.my-games.length == 0: Text {
-                text: "No presets yet. Press \"+ New global preset\", open a game below and press Create, or pick one from Imported.";
+                text: PresetFlagsPrefs.query != ""
+                    ? "No visible presets match your search."
+                    : "No presets yet. Press \"+ New global preset\", open a game below and press Create, or pick one from Imported.";
                 color: Theme.text-muted;
                 font-size: 11.5px;
                 wrap: word-wrap;
@@ -1341,6 +1674,11 @@ component GameListView inherits VerticalLayout {
                 for r in PresetFlagsPrefs.my-global: MyPresetCard { item: r; }
                 if PresetFlagsPrefs.my-games.length > 0: GroupLabel { text: "GAME ONLY"; }
                 for r in PresetFlagsPrefs.my-games: MyPresetCard { item: r; }
+                if PresetFlagsPrefs.show-hidden && PresetFlagsPrefs.my-hidden.length > 0: GroupLabel { text: "HIDDEN PRESETS  ·  KEPT IN CONFIG"; }
+                if PresetFlagsPrefs.show-hidden: VerticalLayout {
+                    spacing: 8px;
+                    for r in PresetFlagsPrefs.my-hidden: MyPresetCard { item: r; }
+                }
             }
 
             // 2: flag lists found in FFM and other bootstrappers
@@ -1378,7 +1716,7 @@ component GameListView inherits VerticalLayout {
                 }
                 VerticalLayout {
                     alignment: center;
-                    HelpTip { text: "Advanced: when you join the game with this Place ID, Muttstrap can switch your macro profile and FPS cap, and apply a preset by its ID. It changes back when you leave. For most people, a game preset with Auto-run is simpler."; }
+                    HelpTip { text: Tr.help-pre-game-profile; }
                 }
             }
             HorizontalLayout {
@@ -1429,6 +1767,7 @@ component GameListView inherits VerticalLayout {
             tag: g.tag;
             name: g.name;
             versions: g.versions;
+            match-hint: g.match-hint;
             clicked => { PresetFlagsPrefs.open-game(g.tag); }
         }
     }
@@ -1519,7 +1858,7 @@ component GameView inherits VerticalLayout {
         spacing: 7px;
         alignment: start;
         Text { text: "BUILT-IN PRESETS"; color: Theme.text-muted; font-size: 10px; font-weight: 700; vertical-alignment: center; }
-        HelpTip { text: "Load Preset adds the preset's flags to your FastFlag Editor list (press Save to keep them). Customize makes your own editable copy for this game, which you can tweak and set to Auto-run."; }
+        HelpTip { text: Tr.help-pre-catalog-actions; }
     }
     Rectangle { height: 8px; }
     VerticalLayout {
@@ -1528,6 +1867,7 @@ component GameView inherits VerticalLayout {
             label: v.label;
             preset-id: v.preset-id;
             flag-count: v.flag-count;
+            match-hint: v.match-hint;
             apply => {
                 PresetFlagsPrefs.apply-preset(v.preset-id);
                 AutoSave.poke();
@@ -1545,7 +1885,7 @@ export component PresetFlagsPage inherits VerticalLayout {
     if PresetFlagsPrefs.edit-id == "" && PresetFlagsPrefs.selected-tag != "": GameView { }
 }
 
-// Strip under the title bar listing every Auto-run preset; click it to manage them.
+// Strip under the title bar listing every Auto-execute preset; click it to manage them.
 export component ActivePresetsStrip inherits Rectangle {
     callback open();
     height: 34px;
@@ -1560,7 +1900,7 @@ export component ActivePresetsStrip inherits Rectangle {
         padding-right: 22px;
         spacing: 8px;
         alignment: start;
-        Text { text: "⚡ Auto-run"; color: #fde68a; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
+        Text { text: "⚡ Auto-execute"; color: #fde68a; font-size: 10.5px; font-weight: 700; vertical-alignment: center; }
         if PresetFlagsPrefs.active-global.length > 0: Text { text: "GLOBAL"; color: Theme.text-muted; font-size: 9.5px; font-weight: 700; vertical-alignment: center; }
         for c in PresetFlagsPrefs.active-global: VerticalLayout {
             alignment: center;

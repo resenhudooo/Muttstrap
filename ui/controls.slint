@@ -1,5 +1,6 @@
 // Shared atomic UI controls.
 import { Theme } from "theme.slint";
+import { Tr } from "i18n.slint";
 
 // Segoe MDL2 Assets glyph. A thin same-colour stroke reproduces the heavier Skia "embolden" look.
 export component Glyph inherits Text {
@@ -227,7 +228,7 @@ export component HelpTip inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "?"; color: #9db6ff; font-size: 11px; font-weight: 800; }
-                Text { text: "What does this do?"; color: #9db6ff; font-size: 10.5px; font-weight: 700; }
+                Text { text: Tr.tip-what-does-this-do; color: #9db6ff; font-size: 10.5px; font-weight: 700; }
             }
             Text {
                 text: root.text;
@@ -251,7 +252,7 @@ export component LiveBadge inherits Rectangle {
     lb := Text {
         width: parent.width;
         height: parent.height;
-        text: "LIVE ONLY";
+        text: Tr.live-only-badge;
         color: #fcd34d;
         font-size: 8.5px;
         font-weight: 800;
@@ -278,7 +279,7 @@ export component LiveBadge inherits Rectangle {
         tb := VerticalLayout {
             padding: 12px;
             Text {
-                text: "Roblox no longer reads this setting from its settings file, so on its own this option does nothing. It only takes effect when Live FastFlag Injection is switched on in Settings.";
+                text: Tr.live-only-help;
                 color: #fde68a;
                 font-size: 11px;
                 wrap: word-wrap;

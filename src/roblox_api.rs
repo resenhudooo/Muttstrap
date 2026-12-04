@@ -18,12 +18,13 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, VecModel};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -31,6 +32,10 @@ use std::time::Duration;
 pub const MAX_PLAYED_GAMES: usize = 20;
 const MAX_IMAGE_BYTES: usize = 4 * 1024 * 1024;
 const GAME_DEBOUNCE_MS: u64 = 450;
+/// Exponential backoff intervals (in seconds) for Home Friends HTTP 429 retries: 5s -> 15s -> 30s.
+pub const FRIENDS_429_BACKOFF_SECS: [u64; 3] = [5, 15, 30];
+/// Periodic background refresh interval (in seconds) for Home Friends while idle.
+pub const FRIENDS_PERIODIC_REFRESH_SECS: u64 = 180;
 
 /// Built-in 10 popular game tiles matching the bundled assets in `ui/pages/home.slint`.
 pub const BUILTIN_GAMES: [(&str, i64, i32); 10] = [
@@ -86,15 +91,43 @@ fn direct_public_agent() -> ureq::Agent {
     crate::http::build_direct_agent(HOME_USER_AGENT, Duration::from_secs(12), Duration::from_secs(15))
 }
 
+/// Returns `true` when an error represents an HTTP 429 rate-limit response.
+pub fn is_rate_limit_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("http 429") || lower.contains("too many requests") || lower.contains("rate-limited")
+}
+
+/// Returns the next 429 retry delay in seconds (`0 => 5s`, `1 => 15s`, `2 => 30s`, `>= 3 => None`).
+pub fn next_429_backoff_secs(attempt: u32) -> Option<u64> {
+    FRIENDS_429_BACKOFF_SECS.get(attempt as usize).copied()
+}
+
+/// Formats the live Friends HTTP 429 countdown status message.
+pub fn format_429_countdown(secs_remaining: u64) -> String {
+    format!("Roblox API rate-limited (HTTP 429) — retrying in {secs_remaining}s...")
+}
+
+/// Only transport errors warrant trying `direct_public_agent`; HTTP status replies (especially 429)
+/// must never immediately re-hit the endpoint without backoff.
+pub fn should_fallback_direct(err: &ureq::Error) -> bool {
+    matches!(err, ureq::Error::Transport(_))
+}
+
+pub fn format_public_ureq_error(err: ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(429, _) => "Roblox API rate-limited (HTTP 429)".to_owned(),
+        ureq::Error::Status(code, _) => format!("Roblox API error (HTTP {code})"),
+        ureq::Error::Transport(t) => format!("Network error: {}", t.kind()),
+    }
+}
+
 fn get_public_json(url: &str) -> Result<Value, String> {
     let call_res = match public_agent().get(url).call() {
         Ok(resp) => Ok(resp),
-        Err(_) => direct_public_agent().get(url).call(),
+        Err(err) if should_fallback_direct(&err) => direct_public_agent().get(url).call(),
+        Err(err) => Err(err),
     };
-    let resp = call_res.map_err(|e| match e {
-        ureq::Error::Status(code, _) => format!("Roblox API error (HTTP {code})"),
-        ureq::Error::Transport(t) => format!("Network error: {}", t.kind()),
-    })?;
+    let resp = call_res.map_err(format_public_ureq_error)?;
     resp.into_json::<Value>()
         .map_err(|e| format!("Invalid JSON response: {e}"))
 }
@@ -254,9 +287,13 @@ pub struct FriendData {
 pub fn fetch_friends_with_presence(user_id: i64, cookie: Option<&str>) -> Result<Vec<FriendData>, String> {
     let friends_url = format!("https://friends.roblox.com/v1/users/{user_id}/friends");
     let friends_val = match cookie {
-        Some(c) => accounts::get_authed_roblox(&friends_url, c)
+        Some(c) => match accounts::get_authed_roblox(&friends_url, c)
             .and_then(|r| r.into_json::<Value>().map_err(|e| e.to_string()))
-            .or_else(|_| get_public_json(&friends_url))?,
+        {
+            Ok(v) => v,
+            Err(e) if is_rate_limit_error(&e) => return Err(e),
+            Err(_) => get_public_json(&friends_url)?,
+        },
         None => get_public_json(&friends_url)?,
     };
 
@@ -676,6 +713,9 @@ struct HomeRuntime {
     played_path: PathBuf,
     popular_path: PathBuf,
     game_req_gen: AtomicU64,
+    friends_req_gen: AtomicU64,
+    friends_retry_attempt: AtomicU32,
+    friends_busy: AtomicBool,
     login_cancel: Mutex<Arc<AtomicBool>>,
     server_browser_place_id: Mutex<i64>,
     server_browser_cursor: Mutex<Option<String>>,
@@ -683,6 +723,8 @@ struct HomeRuntime {
 
 thread_local! {
     static GAME_DEBOUNCE_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static FRIENDS_BACKOFF_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+    static FRIENDS_PERIODIC_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
 }
 
 /// Production Home page wiring invoked from `src/main.rs` via `accounts::wire(&app, &store)`.
@@ -732,6 +774,9 @@ fn wire_home_inner(
         played_path,
         popular_path,
         game_req_gen: AtomicU64::new(0),
+        friends_req_gen: AtomicU64::new(0),
+        friends_retry_attempt: AtomicU32::new(0),
+        friends_busy: AtomicBool::new(false),
         login_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
         server_browser_place_id: Mutex::new(0),
         server_browser_cursor: Mutex::new(None),
@@ -783,6 +828,7 @@ fn wire_home_inner(
                 spawn_resolve_game(&weak, &rt, friend.place_id.to_string());
             } else {
                 hs.set_friends_status(format!("{} is currently {}.", friend.name, friend.subtitle).into());
+                hs.set_friends_status_error(false);
             }
         });
     }
@@ -1601,6 +1647,25 @@ fn wire_home_inner(
     }
 
     if auto_fetch {
+        let weak_p = app.as_weak();
+        let rt_p = rt.clone();
+        let periodic = slint::Timer::default();
+        periodic.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(FRIENDS_PERIODIC_REFRESH_SECS),
+            move || {
+                let Some(a) = weak_p.upgrade() else { return };
+                let backing_off = FRIENDS_BACKOFF_TIMER.with(|slot| slot.borrow().is_some());
+                if a.global::<HomeState>().get_has_account()
+                    && !rt_p.friends_busy.load(Ordering::SeqCst)
+                    && !backing_off
+                {
+                    spawn_refresh_friends_with(&weak_p, &rt_p, true, true);
+                }
+            },
+        );
+        FRIENDS_PERIODIC_TIMER.with(|slot| *slot.borrow_mut() = Some(periodic));
+
         let weak = app.as_weak();
         let hs = app.global::<HomeState>();
         let initial_game = hs.get_game_id().to_string();
@@ -1689,24 +1754,100 @@ fn spawn_refresh_account_and_friends(weak: &slint::Weak<AppWindow>, rt: &Arc<Hom
 }
 
 fn spawn_refresh_friends(weak: &slint::Weak<AppWindow>, rt: &Arc<HomeRuntime>) {
+    spawn_refresh_friends_with(weak, rt, false, true);
+}
+
+fn schedule_friends_429_retry(weak: &slint::Weak<AppWindow>, rt: &Arc<HomeRuntime>, app: &AppWindow) {
+    let attempt = rt.friends_retry_attempt.fetch_add(1, Ordering::SeqCst);
+    let hs = app.global::<HomeState>();
+    hs.set_friends_status_error(true);
+    let Some(delay_secs) = next_429_backoff_secs(attempt) else {
+        FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = None);
+        hs.set_friends_status("Roblox API rate-limited (HTTP 429) — click ↻ or wait for periodic refresh.".into());
+        log::line("Home", "Friends API HTTP 429 persisted after 3 backoff retries (5s -> 15s -> 30s).");
+        return;
+    };
+
+    hs.set_friends_status(format_429_countdown(delay_secs).into());
+    log::line(
+        "Home",
+        &format!(
+            "Friends API rate-limited (HTTP 429); retrying in {delay_secs}s (attempt {}/{}).",
+            attempt + 1,
+            FRIENDS_429_BACKOFF_SECS.len()
+        ),
+    );
+
+    let remaining = Rc::new(Cell::new(delay_secs));
+    let weak_c = weak.clone();
+    let rt_c = rt.clone();
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(a) = weak_c.upgrade() else {
+            FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = None);
+            return;
+        };
+        let left = remaining.get().saturating_sub(1);
+        remaining.set(left);
+        if left > 0 {
+            let hs = a.global::<HomeState>();
+            hs.set_friends_status(format_429_countdown(left).into());
+            hs.set_friends_status_error(true);
+        } else {
+            FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = None);
+            spawn_refresh_friends_with(&weak_c, &rt_c, false, false);
+        }
+    });
+    FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = Some(timer));
+}
+
+fn spawn_refresh_friends_with(
+    weak: &slint::Weak<AppWindow>,
+    rt: &Arc<HomeRuntime>,
+    quiet: bool,
+    reset_backoff: bool,
+) {
+    if reset_backoff {
+        rt.friends_retry_attempt.store(0, Ordering::SeqCst);
+        FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = None);
+    }
     let store = AccountStore::load(rt.accounts_path.clone());
     let Some(cur) = store.current().cloned() else {
+        rt.friends_busy.store(false, Ordering::SeqCst);
         if let Some(a) = weak.upgrade() {
-            a.global::<HomeState>().set_friends(ModelRc::new(VecModel::default()));
+            let hs = a.global::<HomeState>();
+            hs.set_friends(ModelRc::new(VecModel::default()));
+            hs.set_friends_status("".into());
+            hs.set_friends_status_error(false);
         }
         return;
     };
+    let req_gen = rt.friends_req_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    rt.friends_busy.store(true, Ordering::SeqCst);
     if let Some(a) = weak.upgrade() {
-        a.global::<HomeState>().set_friends_status("Refreshing friends...".into());
+        let hs = a.global::<HomeState>();
+        if !quiet || hs.get_friends().row_count() == 0 {
+            hs.set_friends_status("Refreshing friends...".into());
+            hs.set_friends_status_error(false);
+        }
     }
-    let weak = weak.clone();
+    let weak_cb = weak.clone();
+    let rt_cb = rt.clone();
     thread::spawn(move || {
         let res = fetch_friends_with_presence(cur.id, Some(&cur.cookie));
-        let _ = weak.upgrade_in_event_loop(move |a| {
+        let weak_inner = weak_cb.clone();
+        let _ = weak_cb.upgrade_in_event_loop(move |a| {
+            if rt_cb.friends_req_gen.load(Ordering::SeqCst) != req_gen {
+                return;
+            }
+            rt_cb.friends_busy.store(false, Ordering::SeqCst);
             let hs = a.global::<HomeState>();
             match res {
                 Ok(friends) => {
+                    rt_cb.friends_retry_attempt.store(0, Ordering::SeqCst);
+                    FRIENDS_BACKOFF_TIMER.with(|slot| *slot.borrow_mut() = None);
                     hs.set_friends_status("".into());
+                    hs.set_friends_status_error(false);
                     let rows: Vec<HomeFriendItem> = friends
                         .into_iter()
                         .map(|f| {
@@ -1729,7 +1870,11 @@ fn spawn_refresh_friends(weak: &slint::Weak<AppWindow>, rt: &Arc<HomeRuntime>) {
                         .collect();
                     hs.set_friends(ModelRc::new(VecModel::from(rows)));
                 }
+                Err(e) if is_rate_limit_error(&e) => {
+                    schedule_friends_429_retry(&weak_inner, &rt_cb, &a);
+                }
                 Err(e) => {
+                    hs.set_friends_status_error(true);
                     hs.set_friends_status(e.into());
                 }
             }
@@ -2005,5 +2150,27 @@ mod tests {
             "play-game-tile must launch directly without requiring Muttstrap login"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rate_limit_detection_no_direct_fallback_on_429_and_5_15_30_backoff() {
+        assert!(is_rate_limit_error("Roblox API rate-limited (HTTP 429)"));
+        assert!(is_rate_limit_error("Roblox request failed (HTTP 429)"));
+        assert!(!is_rate_limit_error("Roblox API error (HTTP 500)"));
+
+        let resp_429 = ureq::Response::new(429, "Too Many Requests", "").unwrap();
+        let err_429 = ureq::Error::Status(429, resp_429);
+        assert!(!should_fallback_direct(&err_429), "HTTP 429 must never hammer direct_public_agent");
+        assert_eq!(format_public_ureq_error(err_429), "Roblox API rate-limited (HTTP 429)");
+
+        assert_eq!(next_429_backoff_secs(0), Some(5));
+        assert_eq!(next_429_backoff_secs(1), Some(15));
+        assert_eq!(next_429_backoff_secs(2), Some(30));
+        assert_eq!(next_429_backoff_secs(3), None);
+        assert_eq!(
+            format_429_countdown(5),
+            "Roblox API rate-limited (HTTP 429) — retrying in 5s..."
+        );
+        assert_eq!(FRIENDS_PERIODIC_REFRESH_SECS, 180);
     }
 }

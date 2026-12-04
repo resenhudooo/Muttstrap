@@ -179,7 +179,7 @@ pub fn apply_channel_to_args(args: &[String], channel: &str) -> Vec<String> {
 
 /// Computes and writes `ClientAppSettings.json` targets (with read-back verification + retry once)
 /// using the specified profile's `FastFlagProfiles\<profile_id>.json` (preserving `CHANNEL_PIN`
-/// precedence when `FORCE_LIVE_CHANNEL` is on).
+/// precedence when `FORCE_LIVE_CHANNEL` is on, or writing exact `{}` when empty / `VANILLA_NO_FLAGS` is on).
 pub fn apply_profile_flags(
     store: &Settings,
     app_dir: &Path,
@@ -187,8 +187,17 @@ pub fn apply_profile_flags(
     roblox_exe: Option<&Path>,
 ) -> Result<usize, String> {
     if !cfg!(test) {
+        if store.switch(settings::PRIMARY_INJECTOR_FFM) {
+            log::line(
+                LAUNCH,
+                "Primary FastFlag Injector is FFM — skipping ClientAppSettings.json write.",
+            );
+            return Ok(0);
+        }
         let ffm_st = crate::ffm_bridge::status(store);
-        if crate::ffm_bridge::should_skip_startup_json(store, &ffm_st) {
+        if !store.switch(settings::VANILLA_NO_FLAGS)
+            && crate::ffm_bridge::should_skip_startup_json(store, &ffm_st)
+        {
             log::line(
                 LAUNCH,
                 &format!(
@@ -200,8 +209,16 @@ pub fn apply_profile_flags(
         }
     }
     let user_json = version_profiles::load_profile_flags(app_dir, effective_profile_id);
-    let flags = fastflags::compute(store, &user_json);
-    fastflags::write_targets_verified(&fastflags::targets(roblox_exe), &fastflags::to_json(&flags))
+    let (flags, warnings) = fastflags::compute_checked(store, &user_json);
+    for w in warnings {
+        log::line(LAUNCH, &w);
+    }
+    let bytes = fastflags::to_json(&flags);
+    let written = fastflags::write_targets_verified(&fastflags::targets(roblox_exe), &bytes)?;
+    if flags.is_empty() {
+        fastflags::handle_empty_flags_if_running(store);
+    }
+    Ok(written)
 }
 
 /// Starts Roblox with `args` and returns at once: no flags, no waiting (section 5.4, used when
@@ -405,10 +422,14 @@ fn launch_steps(
     }
     integrations::on_roblox_launch(store, launch_utc_secs);
     // Layer 2 Live FastFlag Engine (strict PID-build guarded, standalone or companion-yielded).
-    let live_user_json = version_profiles::load_profile_flags(&app_dir, &effective_profile_id);
-    let mut live_computed = fastflags::compute(store, &live_user_json);
-    crate::game_profiles::overlay_active_flags(&mut live_computed);
-    live_flags::on_roblox_launched(store, live_computed);
+    if store.switch(settings::VANILLA_NO_FLAGS) {
+        log::line(LAUNCH, "Vanilla / No Flags at All mode active — skipping Layer-2 Live FastFlag injection.");
+    } else {
+        let live_user_json = version_profiles::load_profile_flags(&app_dir, &effective_profile_id);
+        let mut live_computed = fastflags::compute(store, &live_user_json);
+        crate::game_profiles::overlay_active_flags(&mut live_computed);
+        live_flags::on_roblox_launched(store, live_computed);
+    }
     stage("Roblox opened", 1.0);
     Ok("Roblox opened")
 }
@@ -486,6 +507,13 @@ mod tests {
         // CHANNEL_PIN must still win over user flags when FORCE_LIVE_CHANNEL is true
         assert_eq!(written["FFlagEnableDesktopApp"], "False");
         assert_eq!(written["DFFlagUpdateClientChannelA"], "True");
+
+        // VANILLA_NO_FLAGS writes exact `{}` over stale ClientAppSettings.json
+        store.set(settings::VANILLA_NO_FLAGS.0, serde_json::Value::Bool(true));
+        let vanilla_flags = fastflags::compute(&store, &user_json);
+        assert!(vanilla_flags.is_empty());
+        fastflags::write_targets_verified(std::slice::from_ref(&cas), &fastflags::to_json(&vanilla_flags)).unwrap();
+        assert_eq!(fs::read_to_string(&cas).unwrap(), "{}");
 
         fs::remove_dir_all(&root).unwrap();
     }

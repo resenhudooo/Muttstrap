@@ -1,4 +1,4 @@
-//! High-level Windows 11 System Tray & native Toast notification coordinator.
+//! High-level Windows 10 / 11 System Tray & native Toast notification coordinator.
 //! Tracks the active Roblox game session, respects Stream Mode privacy masking, and dispatches
 //! tray actions (`Open Muttstrap`, `Copy Server Link`, `Rejoin`, `Launch Roblox`, `Close Roblox`, `Quit`).
 use crate::discord_rpc::ServerKind;
@@ -74,7 +74,7 @@ pub fn format_display(session: Option<&ActiveSession>) -> TrayDisplayState {
     }
 }
 
-/// Formats the native Windows 11 server-joined toast notification.
+/// Formats the native Windows 10 / 11 server-joined toast notification.
 /// Returns `None` when `stream_mode` is active (never leaks server IP/region on stream).
 pub fn format_server_toast(
     universe_name: &str,
@@ -114,7 +114,7 @@ fn tray_allowed(store: &Settings) -> bool {
     !cfg!(test) && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() && store.get_bool("trayIconEnabled", true)
 }
 
-/// Starts the Windows 11 system tray icon when `trayIconEnabled` is true (skipped in tests & snapshots).
+/// Starts the Windows 10 / 11 system tray icon when `trayIconEnabled` is true (skipped in tests & snapshots).
 pub fn start(weak: slint::Weak<AppWindow>, store: Arc<Settings>) {
     spawn_tray(store, WindowTarget::Main(weak));
 }
@@ -137,7 +137,7 @@ fn spawn_tray(store: Arc<Settings>, target: WindowTarget) {
     match TrayHandle::spawn(tx) {
         Ok(h) => {
             g.handle = Some(h);
-            log::line(LOG_CAT, "Windows 11 system tray icon active.");
+            log::line(LOG_CAT, "Windows 10 / 11 system tray icon active.");
         }
         Err(e) => {
             log::line(LOG_CAT, &format!("Could not start system tray icon: {e}"));
@@ -296,7 +296,7 @@ pub fn is_active() -> bool {
     state().lock().unwrap_or_else(|p| p.into_inner()).handle.is_some()
 }
 
-/// Shows a native Windows 11 notification banner via the active tray icon.
+/// Shows a native Windows 10 / 11 notification banner via the active tray icon.
 pub fn notify(title: &str, body: &str) {
     if cfg!(test) || std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_some() {
         return;
@@ -307,7 +307,7 @@ pub fn notify(title: &str, body: &str) {
     }
 }
 
-/// Fires a Windows 11 server-connected toast when `show_server_details` is enabled and Stream Mode is off.
+/// Fires a Windows 10 / 11 server-connected toast when `show_server_details` is enabled and Stream Mode is off.
 pub fn notify_server_joined(
     universe_name: &str,
     server_kind: ServerKind,
@@ -319,7 +319,7 @@ pub fn notify_server_joined(
     }
 }
 
-/// Fires a Windows 11 notification when Auto-Rejoin begins its countdown.
+/// Fires a Windows 10 / 11 notification when Auto-Rejoin begins its countdown.
 pub fn notify_rejoin(delay_secs: u64) {
     notify(
         "Muttstrap Auto-Rejoin",

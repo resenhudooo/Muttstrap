@@ -71,8 +71,8 @@ Available on [**GitHub Releases**](https://github.com/4anti/Muttstrap/releases/l
 | **Accounts & Launch** | Encrypted multi-account switcher · Cross-Device Login · Multi-instance launching · Auto window tiler · Config migration importer |
 | **Servers & Play** | Server browser · Lowest-ping finder · Recent servers · Discord Rich Presence (with Join) · Server region toasts |
 | **Customization** | Custom font picker · Emoji packs · Classic sounds & avatar mods · Visual themes & backdrops · Custom splash designer |
-| **Tweaks & Utilities** | Macro profiles · Reversible Windows optimizer · Avatar Shop browser · System tray controls · Playtime tracker |
-| **Diagnostics & UI** | Health Check · Crash Analyzer · Scrubbed runtime Console · Optional FFM companion mode · 26 languages (with RTL) |
+| **Tweaks & Utilities** | Hardware-aware **System Advisor** (one-click Fix All + Undo) · Macro profiles · Reversible Windows optimizer · Avatar Shop browser · Tray controls · Playtime tracker |
+| **Diagnostics & UI** | Health Check · Crash Analyzer · Scrubbed runtime Console · Optional FFM companion conflict guard · 26 languages (with RTL & localized tooltips) |
 
 ## Security
 

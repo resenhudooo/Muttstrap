@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use verify::{active_verify_key, build_api_url, select_release_assets, verify_release_bundle, ReleasePayload, DEFAULT_RELEASE_API_URL};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::UI::Controls::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -118,10 +118,78 @@ fn run_install(
 }
 
 fn spawn_muttstrap(exe_path: &Path) -> Result<(), String> {
-    Command::new(exe_path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Failed starting Muttstrap.exe: {e}"))
+    Command::new(exe_path).spawn().map(|_| ()).map_err(|e| {
+        let hint = match e.raw_os_error() {
+            Some(5) | Some(225) | Some(1260) => {
+                " (Windows Defender SmartScreen or antivirus may have blocked it — click 'More info' -> 'Run anyway' or check protection history)."
+            }
+            _ => "",
+        };
+        format!("Failed starting Muttstrap.exe: {e}{hint}")
+    })
+}
+
+fn scale_px(px: i32, dpi: u32) -> i32 {
+    let dpi = if dpi == 0 { 96 } else { dpi as i32 };
+    if px >= 0 {
+        (px * dpi + 48) / 96
+    } else {
+        -((-px * dpi + 48) / 96)
+    }
+}
+
+fn center_in_work_area(left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> (i32, i32) {
+    let avail_w = (right - left).max(0);
+    let avail_h = (bottom - top).max(0);
+    let x = left + ((avail_w - w) / 2).max(0);
+    let y = top + ((avail_h - h) / 2).max(0);
+    (x, y)
+}
+
+fn system_dpi() -> u32 {
+    unsafe {
+        let user32_w = wide("user32.dll");
+        let user32 = GetModuleHandleW(user32_w.as_ptr());
+        if !user32.is_null() {
+            if let Some(proc_ptr) = GetProcAddress(user32, c"GetDpiForSystem".as_ptr().cast()) {
+                type GetDpiForSystemFn = unsafe extern "system" fn() -> u32;
+                let get_dpi: GetDpiForSystemFn =
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, GetDpiForSystemFn>(proc_ptr);
+                let dpi = get_dpi();
+                if dpi > 0 {
+                    return dpi;
+                }
+            }
+        }
+        let hdc = GetDC(null_mut());
+        if !hdc.is_null() {
+            let dpi = GetDeviceCaps(hdc, LOGPIXELSX as i32);
+            ReleaseDC(null_mut(), hdc);
+            if dpi > 0 {
+                return dpi as u32;
+            }
+        }
+    }
+    96
+}
+
+fn primary_work_area() -> (i32, i32, i32, i32) {
+    unsafe {
+        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        if !hmon.is_null() {
+            let mut mi: MONITORINFO = std::mem::zeroed();
+            mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(hmon, &raw mut mi) != 0
+                && mi.rcWork.right > mi.rcWork.left
+                && mi.rcWork.bottom > mi.rcWork.top
+            {
+                return (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
+            }
+        }
+        let sw = GetSystemMetrics(SM_CXSCREEN).max(640);
+        let sh = GetSystemMetrics(SM_CYSCREEN).max(480);
+        (0, 0, sw, sh)
+    }
 }
 
 #[allow(dead_code)]
@@ -234,12 +302,11 @@ fn run_gui(tag_opt: Option<String>) -> bool {
         };
         RegisterClassW(&wc);
 
-        let w = 440;
-        let h = 152;
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        let x = (sw - w) / 2;
-        let y = (sh - h) / 2;
+        let dpi = system_dpi();
+        let w = scale_px(440, dpi);
+        let h = scale_px(152, dpi);
+        let (wl, wt, wr, wb) = primary_work_area();
+        let (x, y) = center_in_work_area(wl, wt, wr, wb, w, h);
 
         let hwnd = CreateWindowExW(
             0,
@@ -267,7 +334,7 @@ fn run_gui(tag_opt: Option<String>) -> bool {
         let font_name = wide("Segoe UI");
 
         let font = CreateFontW(
-            -14,
+            scale_px(-14, dpi),
             0,
             0,
             0,
@@ -290,10 +357,10 @@ fn run_gui(tag_opt: Option<String>) -> bool {
             static_cls.as_ptr(),
             init_text.as_ptr(),
             WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS,
-            18,
-            18,
-            388,
-            22,
+            scale_px(18, dpi),
+            scale_px(18, dpi),
+            scale_px(388, dpi),
+            scale_px(22, dpi),
             hwnd,
             null_mut(),
             hinstance,
@@ -304,10 +371,10 @@ fn run_gui(tag_opt: Option<String>) -> bool {
             prog_cls.as_ptr(),
             null(),
             WS_CHILD | WS_VISIBLE | PBS_SMOOTH,
-            18,
-            48,
-            388,
-            20,
+            scale_px(18, dpi),
+            scale_px(48, dpi),
+            scale_px(388, dpi),
+            scale_px(20, dpi),
             hwnd,
             null_mut(),
             hinstance,
@@ -318,10 +385,10 @@ fn run_gui(tag_opt: Option<String>) -> bool {
             btn_cls.as_ptr(),
             cancel_text.as_ptr(),
             WS_CHILD | WS_VISIBLE | (BS_PUSHBUTTON as u32),
-            316,
-            80,
-            90,
-            26,
+            scale_px(316, dpi),
+            scale_px(80, dpi),
+            scale_px(90, dpi),
+            scale_px(26, dpi),
             hwnd,
             ID_CANCEL_BTN as HMENU,
             hinstance,
@@ -370,5 +437,38 @@ fn run_gui(tag_opt: Option<String>) -> bool {
 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         state.succeeded
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dpi_scaling_handles_100_125_150_and_font_heights() {
+        assert_eq!(scale_px(440, 96), 440);
+        assert_eq!(scale_px(152, 96), 152);
+        assert_eq!(scale_px(-14, 96), -14);
+
+        assert_eq!(scale_px(440, 120), 550);
+        assert_eq!(scale_px(152, 120), 190);
+        assert_eq!(scale_px(-14, 120), -18);
+
+        assert_eq!(scale_px(440, 144), 660);
+        assert_eq!(scale_px(152, 144), 228);
+        assert_eq!(scale_px(-14, 144), -21);
+
+        // Zero DPI falls back safely to 96
+        assert_eq!(scale_px(440, 0), 440);
+    }
+
+    #[test]
+    fn centers_window_inside_work_area_including_taskbar_offsets() {
+        // 1920x1080 with 40px taskbar at bottom
+        assert_eq!(center_in_work_area(0, 0, 1920, 1040, 440, 152), (740, 444));
+        // Left-docked 64px taskbar + top-docked 40px bar
+        assert_eq!(center_in_work_area(64, 40, 2560, 1440, 660, 228), (982, 626));
+        // Smaller than window clamps cleanly to work area origin
+        assert_eq!(center_in_work_area(10, 20, 310, 120, 440, 152), (10, 20));
     }
 }

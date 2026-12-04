@@ -1,4 +1,4 @@
-// Single-EXE First-Run Installer Wizard and Uninstall Confirmation Dialog (Windows 11).
+// Single-EXE First-Run Installer Wizard and Uninstall Confirmation Dialog (Windows 10 / 11).
 import { Theme } from "theme.slint";
 import { LightButton, DarkButton } from "controls.slint";
 
@@ -61,14 +61,16 @@ export component InstallerWindow inherits Window {
     icon: @image-url("../assets/muttstrap_icon.png");
     no-frame: true;
     preferred-width: 540px;
-    preferred-height: 468px;
+    preferred-height: root.already-installed-note != "" && root.detected-note != ""
+        ? 568px
+        : (root.already-installed-note != "" || root.detected-note != "" ? 518px : 468px);
     min-width: 540px;
     max-width: 540px;
     min-height: 468px;
-    max-height: 468px;
+    max-height: 640px;
     background: Theme.bg-base;
 
-    in-out property <string> app-version: "v1.0.0";
+    in-out property <string> app-version: "v1.1.0";
     in-out property <string> title-label: "Install Muttstrap";
     in-out property <string> folder-label: "Install Folder";
     in-out property <string> portable-label: "Run Portable";
@@ -80,6 +82,7 @@ export component InstallerWindow inherits Window {
     in-out property <bool> create-launch-roblox: false;
     in-out property <bool> register-protocol: true;
     in-out property <bool> launch-after: true;
+    in-out property <string> already-installed-note: "";
     in-out property <string> detected-note: "";
     in-out property <string> error-text: "";
 
@@ -125,7 +128,7 @@ export component InstallerWindow inherits Window {
                         font-weight: 700;
                     }
                     Text {
-                        text: "Fast native Roblox bootstrapper & FastFlag manager for Windows 11.";
+                        text: "Fast native Roblox bootstrapper & FastFlag manager for Windows 10 / 11.";
                         color: Theme.text-muted;
                         font-size: 11px;
                     }
@@ -165,7 +168,7 @@ export component InstallerWindow inherits Window {
                 spacing: 10px;
                 WizardCheck {
                     label: "Create Start Menu shortcut";
-                    hint: "Adds Muttstrap to Windows 11 Start Menu with AppUserModelID for native notifications.";
+                    hint: "Adds Muttstrap to Windows 10 / 11 Start Menu with AppUserModelID for native notifications.";
                     checked <=> root.create-start-menu;
                 }
                 WizardCheck {
@@ -184,6 +187,22 @@ export component InstallerWindow inherits Window {
                 WizardCheck {
                     label: "Open Muttstrap after installation";
                     checked <=> root.launch-after;
+                }
+            }
+
+            if root.already-installed-note != "": Rectangle {
+                border-radius: 6px;
+                background: #1b2e2a;
+                border-width: 1px;
+                border-color: #2f8573;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.already-installed-note;
+                        color: Theme.text-soft;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
                 }
             }
 

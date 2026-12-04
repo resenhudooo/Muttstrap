@@ -1,6 +1,6 @@
 [package]
 name = "muttstrap"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 build = "build.rs"
 license = "MIT"
@@ -9,7 +9,7 @@ repository = "https://github.com/4anti/Muttstrap"
 homepage = "https://github.com/4anti/Muttstrap"
 
 [dependencies]
-slint = { version = "1.18", features = ["unstable-fontique-011"] }
+slint = { version = "1.18", features = ["unstable-fontique-011", "renderer-software"] }
 # already in slint's tree; decodes PNG/JPEG/WebP thumbnails and writes dev snapshots
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # already in serde_json's tree; derive gives typed config/API structs
@@ -48,18 +48,22 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# COM interfaces for in-app video (Media Foundation decode + waveOut audio); MF itself is loaded at runtime
+# COM interfaces for in-app video (Media Foundation decode + waveOut audio) and DXGI GPU probing
 windows = { version = "0.62", features = [
+    "Win32_Graphics_Dxgi",
     "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",

@@ -4,6 +4,7 @@
 mod about;
 mod accounts;
 mod activity;
+mod advisor;
 mod auto_presets;
 mod appearance;
 mod bg_fps;
@@ -158,7 +159,7 @@ fn main() -> Result<(), slint::PlatformError> {
         std::process::exit(code);
     }
 
-    let app = AppWindow::new()?;
+    let app = create_app_window()?;
     prefs::load(&app, &store);
     i18n::offer_windows_language(&app, &store);
     appearance::wire(&app, &store);
@@ -176,12 +177,36 @@ fn main() -> Result<(), slint::PlatformError> {
     multi::apply(&store);
     bg_fps::apply(&store);
     optimizer::wire(&app, &store);
+    advisor::wire(&app, &store);
     macro_engine::wire(&app, &store);
     log::wire(&app, &store);
     importer::wire_settings_ui(&app, &store);
+    ffm_bridge::wire_conflict_dialog(&app, &store);
     updater::wire(&app, &store);
     about::wire(&app);
     onboarding::wire(&app, &store);
+    if !cfg!(test)
+        && !onboarding::is_pending(&store)
+        && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none()
+        && std::env::var_os("MUTTSTRAP_DEV_ONBOARDING").is_none()
+    {
+        schedule_startup_ffm_check(app.as_weak(), store.clone(), 0);
+    }
+    {
+        let (weak, store_p) = (app.as_weak(), store.clone());
+        app.on_page_opened(move |page| {
+            if cfg!(test) || std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_some() {
+                return;
+            }
+            let Some(a) = weak.upgrade() else { return };
+            let ctx = match page {
+                2 => "Flag Presets",
+                15 => "FastFlag Editor",
+                _ => return,
+            };
+            let _ = ffm_bridge::maybe_prompt_conflict(&a, &store_p, ctx);
+        });
+    }
     {
         // About's flashy "CLICK ME!!" tag stays until About is opened once, then never again
         let nav = app.global::<NavState>();
@@ -228,10 +253,30 @@ fn main() -> Result<(), slint::PlatformError> {
     search::wire(&app, &store);
     version_profiles::wire(&app);
     wire_versions_dialog_opener(&app);
-    app.on_save(job_handler(&app, &store, Job::Save));
+    {
+        let (weak, store_s) = (app.as_weak(), store.clone());
+        app.on_save(move || {
+            let Some(a) = weak.upgrade() else { return };
+            let _ = preset_editor::save_active_draft_if_dirty(&a, &store_s);
+            start_job(&weak, &store_s, Job::Save);
+            if !cfg!(test)
+                && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none()
+                && matches!(a.get_current_page(), 2 | 7 | 8 | 15)
+            {
+                let _ = ffm_bridge::maybe_prompt_conflict(&a, &store_s, "Save FastFlags");
+            }
+        });
+    }
     wire_autosave(&app, &store);
-    app.on_save_and_launch(job_handler(&app, &store, Job::SaveAndLaunch));
-    app.on_quick_launch(job_handler(&app, &store, Job::Launch(vec![])));
+    {
+        let (weak, store_l) = (app.as_weak(), store.clone());
+        app.on_save_and_launch(move || {
+            let Some(a) = weak.upgrade() else { return };
+            let _ = preset_editor::save_active_draft_if_dirty(&a, &store_l);
+            launch_with_conflict_check(&weak, &store_l, Job::SaveAndLaunch);
+        });
+    }
+    app.on_quick_launch(launch_handler(&app, &store, Job::Launch(vec![])));
     app.on_join_game(join_handler(&app, &store));
     links::wire(&app);
     accounts::wire(&app, &store);
@@ -310,7 +355,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     app.show()?;
     if std::env::var_os("MUTTSTRAP_DEV_SIZE").is_none() && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() {
-        splash::center_on_primary(app.window());
+        splash::schedule_center_on_primary(app.as_weak());
     }
     let ran = slint::run_event_loop_until_quit();
     let _ = app.hide();
@@ -418,11 +463,116 @@ fn exit_code(result: Result<&str, String>) -> i32 {
     }
 }
 
-/// Button handler: runs `job` (see [`start_job`]) on every click.
-fn job_handler(app: &AppWindow, store: &Arc<settings::Settings>, job: Job) -> impl FnMut() + 'static {
+fn should_retry_software_renderer(backend_unset: bool, err: &str) -> bool {
+    if !backend_unset {
+        return false;
+    }
+    let lower = err.to_ascii_lowercase();
+    lower.contains("opengl")
+        || lower.contains("wgl")
+        || lower.contains("femtovg")
+        || lower.contains("skia")
+        || lower.contains("shader")
+        || lower.contains("surface")
+        || lower.contains("graphics")
+        || lower.contains("renderer")
+        || lower.contains("pixel format")
+        || lower.contains("context")
+}
+
+/// Creates the Slint main window, falling back cleanly to `SLINT_BACKEND=winit-software`
+/// when a Win10/VM OpenGL/WGL driver rejects hardware initialization.
+fn create_app_window() -> Result<AppWindow, slint::PlatformError> {
+    match AppWindow::new() {
+        Ok(app) => Ok(app),
+        Err(err) => {
+            let msg = err.to_string();
+            let backend_unset = std::env::var_os("SLINT_BACKEND").is_none();
+            if should_retry_software_renderer(backend_unset, &msg) {
+                eprintln!(
+                    "Renderer initialization failed ({msg}); retrying with SLINT_BACKEND=winit-software"
+                );
+                log::line(
+                    "Startup",
+                    &format!(
+                        "Renderer init failed ({msg}); retrying with SLINT_BACKEND=winit-software"
+                    ),
+                );
+                std::env::set_var("SLINT_BACKEND", "winit-software");
+                AppWindow::new()
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+fn schedule_startup_ffm_check(
+    weak: slint::Weak<AppWindow>,
+    store: Arc<settings::Settings>,
+    attempts: u32,
+) {
+    let delay = if attempts == 0 {
+        Duration::from_millis(550)
+    } else {
+        Duration::from_millis(250)
+    };
+    slint::Timer::single_shot(delay, move || {
+        let Some(a) = weak.upgrade() else { return };
+        if a.global::<LangPrompt>().get_visible() || a.global::<OnboardingState>().get_step() != 0 {
+            if attempts < 120 {
+                schedule_startup_ffm_check(weak, store, attempts + 1);
+            }
+            return;
+        }
+        let _ = ffm_bridge::maybe_prompt_conflict(&a, &store, "Startup");
+    });
+}
+
+static PENDING_LAUNCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn launch_with_conflict_check(
+    weak: &slint::Weak<AppWindow>,
+    store: &Arc<settings::Settings>,
+    job: Job,
+) {
+    let Some(a) = weak.upgrade() else { return };
+    if cfg!(test) || std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_some() {
+        start_job(weak, store, job);
+        return;
+    }
+    if ffm_bridge::maybe_prompt_conflict(&a, store, "Launch") == ffm_bridge::FfmConflictKind::None {
+        start_job(weak, store, job);
+        return;
+    }
+    let seq = PENDING_LAUNCH_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    wait_conflict_then_launch(weak.clone(), store.clone(), job, seq);
+}
+
+fn wait_conflict_then_launch(
+    weak: slint::Weak<AppWindow>,
+    store: Arc<settings::Settings>,
+    job: Job,
+    seq: u64,
+) {
+    slint::Timer::single_shot(Duration::from_millis(80), move || {
+        if PENDING_LAUNCH_SEQ.load(Ordering::SeqCst) != seq {
+            return;
+        }
+        let Some(a) = weak.upgrade() else { return };
+        if a.global::<SettingsBridge>().get_ffm_conflict_mode() != 0 {
+            wait_conflict_then_launch(weak, store, job, seq);
+            return;
+        }
+        start_job(&weak, &store, job);
+    });
+}
+
+/// Button handler: runs `job` after checking live FFM conflicts.
+fn launch_handler(app: &AppWindow, store: &Arc<settings::Settings>, job: Job) -> impl FnMut() + 'static {
     let weak = app.as_weak();
     let store = store.clone();
-    move || start_job(&weak, &store, job.clone())
+    move || launch_with_conflict_check(&weak, &store, job.clone())
 }
 
 /// Home "Join Game" PLAY: launches the place without saving, or says why it cannot.
@@ -430,7 +580,7 @@ fn join_handler(app: &AppWindow, store: &Arc<settings::Settings>) -> impl FnMut(
     let weak = app.as_weak();
     let store = store.clone();
     move |game, server| match links::join_game_url(&game, &server) {
-        Some(url) => start_job(&weak, &store, Job::Launch(links::link_to_args(&url))),
+        Some(url) => launch_with_conflict_check(&weak, &store, Job::Launch(links::link_to_args(&url))),
         None => show_error_now(&weak, links::JOIN_INVALID),
     }
 }
@@ -573,6 +723,25 @@ fn run_job(
     }
 }
 
+fn sync_existing_flags_to_profile(app_dir: &std::path::Path, active_id: &str) -> std::io::Result<()> {
+    let global_path = app_dir.join("fastflags.json");
+    let Ok(raw) = std::fs::read_to_string(&global_path) else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    let norm = if trimmed.is_empty() { "{}" } else { trimmed };
+    let Some(prof_path) = version_profiles::profile_flags_path(app_dir, active_id) else {
+        return Ok(());
+    };
+    let prof_norm = std::fs::read_to_string(&prof_path)
+        .ok()
+        .map(|s| s.trim().to_owned());
+    if prof_norm.as_deref() != Some(norm) {
+        version_profiles::save_profile_flags(app_dir, active_id, norm)?;
+    }
+    Ok(())
+}
+
 /// Writes settings.json, the editor's fastflags.json (when edited), ClientAppSettings.json,
 /// and re-points the protocol handler (it reads the just-saved "Launch via Muttstrap" toggle).
 /// False when settings or flags could not be written.
@@ -599,6 +768,9 @@ fn save_all(store: &settings::Settings, user_flags: Option<&str>) -> bool {
             eprintln!("profile fastflags could not be written: {e}");
             ok = false;
         }
+    } else if let Err(e) = sync_existing_flags_to_profile(&app_dir, &active_id) {
+        eprintln!("profile fastflags sync failed: {e}");
+        ok = false;
     }
     let player = roblox::find_player();
     let apply_res = if active_id.eq_ignore_ascii_case(version_profiles::LIVE_BUILTIN_PROFILE_ID)
@@ -658,5 +830,37 @@ mod tests {
         assert!(vm.get_open(), "SettingsBridge.open_versions_manager must open VersionsDialog");
         vm.invoke_close();
         assert!(!vm.get_open());
+    }
+
+    #[test]
+    fn software_fallback_decision_checks_gl_errors_and_env() {
+        assert!(should_retry_software_renderer(
+            true,
+            "Failed to create OpenGL / WGL context"
+        ));
+        assert!(should_retry_software_renderer(true, "FemtoVG renderer init failed"));
+        assert!(!should_retry_software_renderer(false, "OpenGL context failed"));
+        assert!(!should_retry_software_renderer(true, "unrelated permissions failure"));
+    }
+
+    #[test]
+    fn sync_existing_flags_to_profile_syncs_empty_object() {
+        let dir = std::env::temp_dir().join(format!(
+            "muttstrap-main-sync-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("fastflags.json"), "{}\n").unwrap();
+        let prof_path = version_profiles::profile_flags_path(&dir, "live").unwrap();
+        std::fs::create_dir_all(prof_path.parent().unwrap()).unwrap();
+        std::fs::write(&prof_path, "{\"FFlagOld\":\"True\"}").unwrap();
+
+        sync_existing_flags_to_profile(&dir, "live").unwrap();
+        assert_eq!(std::fs::read_to_string(&prof_path).unwrap(), "{}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

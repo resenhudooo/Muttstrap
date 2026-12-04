@@ -3,6 +3,21 @@
 Each `## vX.Y.Z` section becomes the notes of that GitHub release (and the "What's new" box in the
 in-app update dialog).
 
+## v1.1.0
+
+Major stability, Windows 10 compatibility, FastFlag engine, Preset workflow, and hardware-aware **System Advisor** update.
+
+- **New Console-Style System Advisor (`System Advisor` tab):** Native Win32/DXGI scanner inspects CPU cores, GPU model/VRAM (including hybrid dual-GPU detection), RAM, primary display Hz/DPI, AC/battery status, Windows 10/11 build, HAGS, Game Mode, Power Plan, and disk space. Evaluates user goals (`Max FPS`, `Balanced`, `Visual Clarity`, `Battery / Laptop`) and needs (`Disable Telemetry`, `Low Input Lag`, `Low-RAM Mode`, `Network / Ping`, `Keep Visual Clarity`), filters to misaligned items by default, applies all selected fixes with one click (**Fix All**), and backs every apply with an atomic snapshot for one-click **Undo Last Apply**.
+- **FastFlag Engine, Prefix Normalization & Troubleshooter Importer:**
+  - Case-insensitive prefix normalization across all 15 Roblox FastFlag prefixes (`FFlag`, `DFFlag`, `SFFlag`, `FInt`, `DFInt`, `SFInt`, `FFloat`, `DFFloat`, `SFFloat`, `FString`, `DFString`, `SFString`, `FLog`, `DFLog`, `SFLog`), catalog/offset canonical lookup for unprefixed names (e.g. `DebugSkyGray` -> `FFlagDebugSkyGray`), and value-type inference — with canonical prefixed injection and optional compact UI / prefix-less export toggles.
+  - Added renderer boot-conflict guard warning and auto-overriding unsafe OpenGL/Direct3D11 disable locks back to safe D3D11 to prevent blank white viewports on launch.
+  - Guaranteed lockstep `fastflags.json` / active version profile syncing and clean `{}` disk clears on **Delete all**, plus a dedicated **Vanilla / No Flags at All** launch toggle.
+  - Upgraded FastFlag Editor with **Import file** (`.json`/`.txt`), safe syntax auto-fixer (BOM, `//`/`/* */` comments, missing/trailing commas, missing `:`, quotes, prefixes) with fix log, clickable line-jump diagnostics, red type/value mismatch hints, inline diff preview, **Delete all**, **Save as preset**, synced **Live FastFlag Injection** toggle on the FastFlag tab, and fixed badge/edit-icon overlap.
+- **FFM Conflict Detection & Coexistence:** Added an explicit **Primary FastFlag Injector (`Muttstrap` vs `FFM`)** switch and background conflict popup notifying users to edit in FFM when FFM is primary or offering **Close FFM now** when Muttstrap is primary.
+- **Presets Overhaul (`Auto-execute`, Search & Context Menu):** Renamed `Auto-run` to `Auto-execute` across UI & all 26 locales, flushed dirty Preset Editor drafts on bottom `Save` / `Save and Launch` (clearing `UNSAVED` cleanly), added **Delete all flags** in Preset Editor, enabled FastFlag-name search with match hints across bundled and custom presets, added **Remove from My presets** (preserves config and disables Auto-execute, with `Show hidden` restore) vs **Delete completely**, and added a 5-action right-click context menu on preset cards.
+- **Startup, Windows 10 Compatibility & Centering:** Fixed O(1) FastFlag canonical lookup eliminating startup CPU freezes, closed locked running `Muttstrap.exe` instances cleanly during updates/installs to prevent `Access is denied`, added Slint `renderer-software` (`SLINT_BACKEND=winit-software`) fallback + `PerMonitorV2` & Win10/11 application manifests, forced WinHTTP TLS 1.2+ in `MuttstrapSetup.exe` with DPI scaling and SmartScreen diagnostics, updated OS copy to Windows 10 / 11, and fixed main window primary-monitor centering.
+- **API Reliability & 26-Language Tooltips:** Logged detailed updater check failures to Console with `15s -> 60s -> 5m` automatic retries, stopped duplicate immediate retries on Home `HTTP 429` with `5s -> 15s -> 30s` live countdown backoff + 180s periodic refresh, and localized all `?` help tooltips and new UI strings across all 26 supported languages.
+
 ## v1.0.0
 
 First open-source release.

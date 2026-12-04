@@ -82,6 +82,7 @@ export global HomeState {
     // --- FriendsCard ---
     in-out property <[HomeFriendItem]> friends;
     in-out property <string> friends-status;
+    in-out property <bool> friends-status-error: false;
 
     // --- JoinGameCard + Sub Places ---
     in-out property <string> game-id: "10449761463";
@@ -386,6 +387,16 @@ component AccountsCard inherits Card {
 component FriendsCard inherits Card {
     height: 190px;
     CardTitle { x: 19px; y: 19px; text: Tr.sec-friends; }
+    if HomeState.friends.length > 0 && HomeState.friends-status != "": Text {
+        x: 112px;
+        y: 21px;
+        width: max(0px, root.width - 166px);
+        text: HomeState.friends-status;
+        color: HomeState.friends-status-error ? #fcd34d : Theme.text-muted;
+        font-size: 11px;
+        font-weight: HomeState.friends-status-error ? 600 : 500;
+        overflow: elide;
+    }
     SquareButton {
         x: root.width - 43px;
         y: 8px;
@@ -395,12 +406,13 @@ component FriendsCard inherits Card {
     }
     if HomeState.friends.length == 0: Text {
         x: 19px;
-        y: 92px;
+        y: 86px;
         width: root.width - 38px;
         text: HomeState.friends-status != "" ? HomeState.friends-status : (HomeState.has-account ? Tr.home-no-friends-found : Tr.home-sign-in-via-accounts-to);
-        color: Theme.text-muted;
+        color: HomeState.friends-status != "" && HomeState.friends-status-error ? #fcd34d : Theme.text-muted;
         font-size: 12px;
         horizontal-alignment: center;
+        wrap: word-wrap;
     }
     if HomeState.friends.length > 0: Flickable {
         x: 19px;

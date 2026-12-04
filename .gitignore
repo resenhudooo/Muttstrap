@@ -1,5 +1,24 @@
+# Build artifacts & outputs
 target/
+installer/target/
+/dist/
 __pycache__/
 *.pyc
-/dist/
+*.part
+*.old
+*.tmp
+*.log
+*.exe.sha256
+*.exe.sig
+
+# Private dev docs, plans, ideas, agent instructions & publish tooling
+docs/
+tools/
+.superpowers/
+AGENTS.md
+CLAUDE.md
+GEMINI.md
 notes.md
+*PLAN*.md
+*IDEA*.md
+

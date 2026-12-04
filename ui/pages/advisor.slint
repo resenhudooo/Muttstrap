@@ -1,0 +1,980 @@
+// System Advisor page — Console-style hardware summary tiles, Goals configurator,
+// Action bar (Scan / Fix All / Undo / Show Optimal / Category filters), and structured Recommendation Cards.
+import { Theme } from "../theme.slint";
+import { Tr } from "../i18n.slint";
+import { PageHeader, DarkButton } from "../controls.slint";
+
+export struct AdvisorRecRow {
+    id: string,
+    category: string,
+    title: string,
+    current-value: string,
+    recommended-value: string,
+    reason: string,
+    impact: string,
+    needs-admin: bool,
+    is-optimal: bool,
+    selected: bool,
+}
+
+export global AdvisorState {
+    in-out property <string> tier-label: "Not scanned";
+    in-out property <string> cpu-ram-label: "Click Scan System";
+    in-out property <string> gpu-monitor-label: "—";
+    in-out property <string> pending-label: "0 Pending";
+    in-out property <string> hw-detail-line: "Run Scan System to inspect CPU, GPU, RAM, display refresh rate, power plan, and Windows settings.";
+
+    // Goal & Needs configurator
+    in-out property <string> priority-mode: "Balanced";
+    in-out property <bool> goal-telemetry: true;
+    in-out property <bool> goal-input-lag: true;
+    in-out property <bool> goal-low-ram: false;
+    in-out property <bool> goal-network: false;
+    in-out property <bool> goal-clarity: false;
+    in-out property <string> fps-target-mode: "Auto (Match Monitor Hz)";
+    in-out property <string> fps-custom-value: "144";
+    in-out property <string> flag-apply-mode: "Merge into current flags";
+
+    // Filter & action state
+    in-out property <bool> show-optimal: false;
+    in-out property <string> category-filter: "All";
+    in-out property <bool> has-scanned: false;
+    in-out property <bool> busy: false;
+    in-out property <bool> has-snapshot: false;
+    in-out property <int> selected-count: 0;
+    in-out property <int> selected-admin-count: 0;
+    in-out property <int> pending-count: 0;
+    in-out property <int> optimal-count: 0;
+    in-out property <string> status-message: "";
+    in-out property <bool> status-error: false;
+    in-out property <bool> uac-confirm-open: false;
+    in-out property <string> uac-confirm-text: "";
+    in-out property <[AdvisorRecRow]> recommendations;
+
+    callback scan-system();
+    callback goals-changed();
+    callback filter-changed();
+    callback toggle-item(string, bool);
+    callback select-all(bool);
+    callback apply-one(string);
+    callback fix-all();
+    callback confirm-uac-apply(bool);
+    callback cancel-uac-confirm();
+    callback undo-last-apply();
+}
+
+component StatTile inherits Rectangle {
+    in property <string> caption;
+    in property <string> value;
+    horizontal-stretch: 1;
+    height: 64px;
+    border-radius: 6px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.card-border;
+    Text {
+        x: 15px;
+        y: 13px;
+        width: parent.width - 30px;
+        text: root.caption;
+        color: Theme.text-muted;
+        font-size: 11px;
+        overflow: elide;
+    }
+    Text {
+        x: 15px;
+        y: 34px;
+        width: parent.width - 30px;
+        text: root.value;
+        color: Theme.text;
+        font-size: 12.5px;
+        font-weight: 700;
+        overflow: elide;
+    }
+}
+
+component AdvisorActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    in property <length> label-right: 0px;
+    callback clicked;
+    height: 32px;
+    min-width: label.preferred-width + 26px + root.label-right;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.primary ? #4a63b8 : #3a3a3a;
+    background: !root.enabled
+        ? #252528
+        : (ta.pressed ? #252525 : (ta.has-hover ? (root.primary ? #35477d : #3c3c3c) : (root.primary ? #2b3860 : #2a2a2a)));
+    opacity: root.enabled ? 1 : 0.55;
+    label := Text {
+        x: 0px;
+        y: -1px;
+        width: root.width - root.label-right;
+        height: root.height;
+        text: root.text;
+        color: root.primary ? Theme.text : #c5cad3;
+        font-size: 11px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component AdvisorCheckBox inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+    width: 15px;
+    height: 15px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: !root.enabled ? #22c55e : (root.checked ? #7fa2ff : #9aa0ad);
+    background: !root.enabled ? #163a24 : (root.checked ? #24335c : #2d323e);
+    Path {
+        x: 2.5px;
+        y: 2.5px;
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        commands: "M 1.2 5.2 L 3.9 7.9 L 8.8 2.2";
+        stroke: !root.enabled ? #86efac : #ffffff;
+        stroke-width: 1.5px;
+        visible: root.checked || !root.enabled;
+    }
+    TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+component NeedChip inherits Rectangle {
+    in property <string> label;
+    in-out property <bool> checked;
+    callback toggled();
+    height: 28px;
+    width: chip-row.preferred-width;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.checked ? Theme.play : Theme.dark-btn-border;
+    background: root.checked ? #24335c : (cta.has-hover ? Theme.dark-btn-hover : #202024);
+    chip-row := HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 11px;
+        spacing: 6px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: 4px;
+                background: root.checked ? #7fa2ff : #5a5a62;
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.checked ? Theme.text : Theme.text-soft;
+            font-size: 11px;
+            font-weight: root.checked ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+    cta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+component AdvisorDropdown inherits Rectangle {
+    in-out property <string> value;
+    in property <[string]> options;
+    callback changed(string);
+    height: 30px;
+    min-width: 196px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: #3a3a3a;
+    background: ta.has-hover ? #38383d : #242428;
+    Text {
+        x: 11px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 11px;
+        font-weight: 600;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    Path {
+        x: root.width - 19px;
+        y: (root.height - 5px) / 2;
+        width: 9px;
+        height: 5px;
+        viewbox-width: 9;
+        viewbox-height: 5;
+        commands: "M 0.5 0.5 L 4.5 4.5 L 8.5 0.5";
+        stroke: #c5cad3;
+        stroke-width: 1.5px;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { popup.show(); }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + 3px;
+        width: max(root.width, 210px);
+        Rectangle {
+            border-radius: 5px;
+            border-width: 1px;
+            border-color: #3a3a3a;
+            background: #232326;
+            VerticalLayout {
+                padding: 4px;
+                spacing: 2px;
+                for opt in root.options: Rectangle {
+                    height: 26px;
+                    border-radius: 4px;
+                    background: ia.has-hover ? #3c3c3c : (opt == root.value ? #24335c : transparent);
+                    Text {
+                        x: 10px;
+                        height: parent.height;
+                        text: opt;
+                        color: Theme.text;
+                        font-size: 11px;
+                        font-weight: opt == root.value ? 700 : 500;
+                        vertical-alignment: center;
+                    }
+                    ia := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.value = opt;
+                            root.changed(opt);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component BadgePill inherits Rectangle {
+    in property <string> text;
+    in property <color> fg;
+    in property <color> bg;
+    in property <color> bd;
+    height: 19px;
+    width: t.preferred-width + 14px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: root.bd;
+    background: root.bg;
+    t := Text {
+        text: root.text;
+        color: root.fg;
+        font-size: 10px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component RecommendationCard inherits Rectangle {
+    in property <AdvisorRecRow> item;
+    in property <bool> busy: false;
+    border-radius: 6px;
+    background: #202024;
+    border-width: 1px;
+    border-color: root.item.is-optimal ? #1f5c35 : (root.item.selected ? #3d4f8a : Theme.card-border);
+    height: card-inner.preferred-height;
+
+    property <color> cat-fg:
+        root.item.category == "FastFlags" ? #a5b4fc :
+        root.item.category == "App" ? #7dd3fc :
+        root.item.category == "Windows" ? #fcd34d : #6ee7b7;
+    property <color> cat-bg:
+        root.item.category == "FastFlags" ? #312e8166 :
+        root.item.category == "App" ? #0c4a6e66 :
+        root.item.category == "Windows" ? #78350f66 : #064e3b66;
+    property <color> cat-bd:
+        root.item.category == "FastFlags" ? #6366f188 :
+        root.item.category == "App" ? #38bdf888 :
+        root.item.category == "Windows" ? #f59e0b88 : #10b98188;
+
+    card-inner := HorizontalLayout {
+        padding: 12px;
+        spacing: 12px;
+        alignment: stretch;
+
+        // Left checkbox
+        VerticalLayout {
+            alignment: start;
+            padding-top: 3px;
+            AdvisorCheckBox {
+                checked: root.item.selected;
+                enabled: !root.item.is-optimal && !root.busy;
+                toggled(v) => { AdvisorState.toggle-item(root.item.id, v); }
+            }
+        }
+
+        // Main structured info column
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 6px;
+
+            // Title + badges row
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.item.title;
+                    color: Theme.text;
+                    font-size: 12.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                BadgePill {
+                    text: root.item.category == "FastFlags" ? Tr.adv-cat-fastflags
+                        : root.item.category == "App" ? Tr.adv-cat-app
+                        : root.item.category == "Windows" ? Tr.adv-cat-windows
+                        : Tr.adv-cat-gpu;
+                    fg: root.cat-fg;
+                    bg: root.cat-bg;
+                    bd: root.cat-bd;
+                }
+                BadgePill {
+                    text: root.item.impact + Tr.adv-impact-suffix;
+                    fg: root.item.impact == "High" ? #fda4af : (root.item.impact == "Medium" ? #fde68a : #cbd5e1);
+                    bg: root.item.impact == "High" ? #88133755 : (root.item.impact == "Medium" ? #713f1244 : #33415555);
+                    bd: root.item.impact == "High" ? #fb718566 : (root.item.impact == "Medium" ? #eab30866 : #64748b66);
+                }
+                if root.item.needs-admin: BadgePill {
+                    text: Tr.adv-admin-badge;
+                    fg: #fecaca;
+                    bg: #7f1d1d66;
+                    bd: #ef444488;
+                }
+                if root.item.is-optimal: BadgePill {
+                    text: Tr.adv-optimal-badge;
+                    fg: #86efac;
+                    bg: #14532d66;
+                    bd: #22c55e88;
+                }
+            }
+
+            // Current -> Recommended pills
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    height: 22px;
+                    width: cur-txt.preferred-width + 14px;
+                    border-radius: 4px;
+                    background: #2b2b30;
+                    border-width: 1px;
+                    border-color: #3f3f46;
+                    cur-txt := Text {
+                        text: Tr.adv-current + ": " + root.item.current-value;
+                        color: root.item.is-optimal ? #86efac : #d4d4d8;
+                        font-family: Theme.mono;
+                        font-size: 10.5px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                if !root.item.is-optimal: Text {
+                    text: "→";
+                    color: #7fa2ff;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if !root.item.is-optimal: Rectangle {
+                    height: 22px;
+                    width: rec-txt.preferred-width + 14px;
+                    border-radius: 4px;
+                    background: #1d2c4f;
+                    border-width: 1px;
+                    border-color: #4a63b8;
+                    rec-txt := Text {
+                        text: Tr.adv-recommended + ": " + root.item.recommended-value;
+                        color: #dbeafe;
+                        font-family: Theme.mono;
+                        font-size: 10.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Hardware-specific explanation
+            Text {
+                text: root.item.reason;
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+
+        // Right per-item action
+        VerticalLayout {
+            alignment: center;
+            if !root.item.is-optimal: AdvisorActionButton {
+                text: Tr.adv-apply;
+                primary: true;
+                enabled: !root.busy;
+                clicked => { AdvisorState.apply-one(root.item.id); }
+            }
+            if root.item.is-optimal: Text {
+                text: Tr.adv-optimal-ok;
+                color: Theme.success;
+                font-size: 11px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component AdvisorPage inherits VerticalLayout {
+    spacing: 0px;
+    alignment: start;
+
+    init => {
+        if (!AdvisorState.has-scanned && !AdvisorState.busy) {
+            AdvisorState.scan-system();
+        }
+    }
+
+    PageHeader {
+        title: Tr.nav-advisor;
+        subtitle: Tr.adv-subtitle;
+    }
+    Rectangle { height: 20px; }
+
+    // 4 Console-style StatTiles
+    HorizontalLayout {
+        spacing: 10px;
+        StatTile { caption: Tr.adv-tile-tier; value: AdvisorState.tier-label; }
+        StatTile { caption: Tr.adv-tile-cpu-ram; value: AdvisorState.cpu-ram-label; }
+        StatTile { caption: Tr.adv-tile-gpu-mon; value: AdvisorState.gpu-monitor-label; }
+        StatTile { caption: Tr.adv-tile-pending; value: AdvisorState.pending-label; }
+    }
+    Rectangle { height: 10px; }
+
+    // Live Hardware Detail Strip (mirrors ConsolePage hybrid engine bar)
+    Rectangle {
+        height: 36px;
+        border-radius: 5px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            Text {
+                text: Tr.adv-detected-hw;
+                color: Theme.text-muted;
+                font-size: 11px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                text: AdvisorState.hw-detail-line;
+                color: Theme.text-soft;
+                font-family: Theme.mono;
+                font-size: 10.5px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+    }
+    Rectangle { height: 12px; }
+
+    // Goal & Needs Configurator Card
+    Rectangle {
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        height: goals-col.preferred-height;
+
+        goals-col := VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+
+            // Priority mode pills
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: Tr.adv-priority-mode;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    width: 88px;
+                }
+                for mode in ["Max FPS", "Balanced", "Visual Clarity", "Battery / Laptop"]: Rectangle {
+                    height: 28px;
+                    width: pm-lbl.preferred-width + 22px;
+                    border-radius: 5px;
+                    border-width: 1px;
+                    border-color: AdvisorState.priority-mode == mode ? Theme.play : Theme.dark-btn-border;
+                    background: AdvisorState.priority-mode == mode
+                        ? #24335c
+                        : (pm-ta.has-hover ? Theme.dark-btn-hover : #202024);
+                    pm-lbl := Text {
+                        text: mode == "Max FPS" ? Tr.adv-mode-max-fps
+                            : mode == "Balanced" ? Tr.adv-mode-balanced
+                            : mode == "Visual Clarity" ? Tr.adv-mode-clarity
+                            : Tr.adv-mode-battery;
+                        color: Theme.text;
+                        font-size: 11px;
+                        font-weight: AdvisorState.priority-mode == mode ? 700 : 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    pm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            AdvisorState.priority-mode = mode;
+                            AdvisorState.goals-changed();
+                        }
+                    }
+                }
+            }
+
+            // Need toggle chips (split cleanly so narrow windows never clip)
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: Tr.adv-target-needs;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    width: 88px;
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        NeedChip {
+                            label: Tr.adv-need-telemetry;
+                            checked <=> AdvisorState.goal-telemetry;
+                            toggled => { AdvisorState.goals-changed(); }
+                        }
+                        NeedChip {
+                            label: Tr.adv-need-input-lag;
+                            checked <=> AdvisorState.goal-input-lag;
+                            toggled => { AdvisorState.goals-changed(); }
+                        }
+                        NeedChip {
+                            label: Tr.adv-need-low-ram;
+                            checked <=> AdvisorState.goal-low-ram;
+                            toggled => { AdvisorState.goals-changed(); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        NeedChip {
+                            label: Tr.adv-need-network;
+                            checked <=> AdvisorState.goal-network;
+                            toggled => { AdvisorState.goals-changed(); }
+                        }
+                        NeedChip {
+                            label: Tr.adv-need-clarity;
+                            checked <=> AdvisorState.goal-clarity;
+                            toggled => { AdvisorState.goals-changed(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // FPS Target picker + FastFlag Apply Mode (responsive stack on narrow widths)
+            Rectangle {
+                property <bool> wide: fps-row.preferred-width + 16px + mode-row.preferred-width <= self.width;
+                height: self.wide ? 30px : 68px;
+
+                fps-row := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    height: 30px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: Tr.adv-fps-target;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    AdvisorDropdown {
+                        value <=> AdvisorState.fps-target-mode;
+                        options: [
+                            "Auto (Match Monitor Hz)",
+                            "Uncapped (0)",
+                            "60",
+                            "120",
+                            "144",
+                            "165",
+                            "240",
+                            "Custom",
+                        ];
+                        changed(_) => { AdvisorState.goals-changed(); }
+                    }
+                    if AdvisorState.fps-target-mode == "Custom": Rectangle {
+                        width: 68px;
+                        height: 30px;
+                        border-radius: 5px;
+                        background: Theme.search-bg;
+                        border-width: 1px;
+                        border-color: custom-fps-in.has-focus ? #7fa2ff : Theme.dark-btn-border;
+                        custom-fps-in := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text <=> AdvisorState.fps-custom-value;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            single-line: true;
+                            input-type: number;
+                            edited => { AdvisorState.goals-changed(); }
+                        }
+                    }
+                }
+
+                mode-row := HorizontalLayout {
+                    x: parent.wide ? fps-row.preferred-width + 16px : 0px;
+                    y: parent.wide ? 0px : 38px;
+                    height: 30px;
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: Tr.adv-ff-mode;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    for fm in ["Merge into current flags", "Advisor Auto-execute preset"]: Rectangle {
+                        height: 28px;
+                        width: fml.preferred-width + 18px;
+                        border-radius: 5px;
+                        border-width: 1px;
+                        border-color: AdvisorState.flag-apply-mode == fm ? Theme.play : Theme.dark-btn-border;
+                        background: AdvisorState.flag-apply-mode == fm
+                            ? #24335c
+                            : (fmta.has-hover ? Theme.dark-btn-hover : #202024);
+                        fml := Text {
+                            text: fm == "Merge into current flags" ? Tr.adv-ff-merge : Tr.adv-ff-preset;
+                            color: Theme.text;
+                            font-size: 10.5px;
+                            font-weight: AdvisorState.flag-apply-mode == fm ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        fmta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                AdvisorState.flag-apply-mode = fm;
+                                AdvisorState.goals-changed();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle { height: 12px; }
+
+    // Action bar (Scan / Fix All / Undo / Show Already Optimal)
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: space-between;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            AdvisorActionButton {
+                text: AdvisorState.busy ? Tr.adv-working : Tr.adv-scan;
+                enabled: !AdvisorState.busy;
+                clicked => { AdvisorState.scan-system(); }
+            }
+            AdvisorActionButton {
+                text: Tr.adv-fix-all + " (" + AdvisorState.selected-count + ")";
+                primary: true;
+                enabled: !AdvisorState.busy && AdvisorState.selected-count > 0;
+                clicked => { AdvisorState.fix-all(); }
+            }
+            AdvisorActionButton {
+                text: Tr.adv-undo;
+                enabled: !AdvisorState.busy && AdvisorState.has-snapshot;
+                clicked => { AdvisorState.undo-last-apply(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: end;
+            VerticalLayout {
+                alignment: center;
+                AdvisorCheckBox {
+                    checked <=> AdvisorState.show-optimal;
+                    toggled(_) => { AdvisorState.filter-changed(); }
+                }
+            }
+            Text {
+                text: Tr.adv-show-optimal + " (" + AdvisorState.optimal-count + ")";
+                color: Theme.text-soft;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // Inline UAC Confirmation Banner (shown when selected fixes include HKLM Admin tweaks)
+    if AdvisorState.uac-confirm-open: VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 10px; }
+        Rectangle {
+            border-radius: 6px;
+            background: #2b2118;
+            border-width: 1px;
+            border-color: #d97706;
+            height: uac-col.preferred-height;
+            uac-col := VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                Text {
+                    text: Tr.adv-uac-title;
+                    color: #fde68a;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: AdvisorState.uac-confirm-text;
+                    color: Theme.text-soft;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    AdvisorActionButton {
+                        text: Tr.adv-uac-proceed;
+                        primary: true;
+                        clicked => { AdvisorState.confirm-uac-apply(true); }
+                    }
+                    AdvisorActionButton {
+                        text: Tr.adv-uac-non-admin;
+                        clicked => { AdvisorState.confirm-uac-apply(false); }
+                    }
+                    DarkButton {
+                        height: 32px;
+                        text: Tr.btn-cancel;
+                        clicked => { AdvisorState.cancel-uac-confirm(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Inline Status Message Strip
+    if AdvisorState.status-message != "": VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 10px; }
+        Rectangle {
+            height: 34px;
+            border-radius: 5px;
+            background: AdvisorState.status-error ? #3b1d1d : #1b2d22;
+            border-width: 1px;
+            border-color: AdvisorState.status-error ? #991b1b : #1f5c35;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                Text {
+                    text: AdvisorState.status-message;
+                    color: AdvisorState.status-error ? #fecaca : #bbf7d0;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 12px; }
+
+    // Category filter pills + Select All / Deselect All
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: space-between;
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for cat in ["All", "FastFlags", "App", "Windows", "GPU"]: Rectangle {
+                height: 28px;
+                width: cfl.preferred-width + 18px;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: AdvisorState.category-filter == cat ? Theme.play : Theme.dark-btn-border;
+                background: AdvisorState.category-filter == cat
+                    ? #24335c
+                    : (cfta.has-hover ? Theme.dark-btn-hover : Theme.card);
+                cfl := Text {
+                    text: cat == "All" ? Tr.adv-cat-all
+                        : cat == "FastFlags" ? Tr.adv-cat-fastflags
+                        : cat == "App" ? Tr.adv-cat-app
+                        : cat == "Windows" ? Tr.adv-cat-windows
+                        : Tr.adv-cat-gpu;
+                    color: Theme.text;
+                    font-size: 11px;
+                    font-weight: AdvisorState.category-filter == cat ? 700 : 500;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                cfta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        AdvisorState.category-filter = cat;
+                        AdvisorState.filter-changed();
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: end;
+            DarkButton {
+                height: 28px;
+                text: Tr.adv-select-all;
+                clicked => { AdvisorState.select-all(true); }
+            }
+            DarkButton {
+                height: 28px;
+                text: Tr.adv-deselect-all;
+                clicked => { AdvisorState.select-all(false); }
+            }
+        }
+    }
+    Rectangle { height: 10px; }
+
+    // Scrollable Recommendation Cards panel (ConsolePage well style)
+    Rectangle {
+        height: 440px;
+        border-radius: 6px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.card-border;
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                height: 24px;
+                alignment: space-between;
+                Text {
+                    text: Tr.adv-recommendations + " (" + AdvisorState.recommendations.length + " " + Tr.adv-shown + ")";
+                    color: Theme.text;
+                    font-size: 13.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: AdvisorState.selected-admin-count > 0
+                        ? (AdvisorState.selected-count + " " + Tr.adv-selected + " • " + AdvisorState.selected-admin-count + " " + Tr.adv-require-admin)
+                        : (AdvisorState.selected-count + " " + Tr.adv-selected);
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+
+            if AdvisorState.recommendations.length == 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 5px;
+                background: #1e1e20;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                VerticalLayout {
+                    alignment: center;
+                    padding: 24px;
+                    spacing: 6px;
+                    Text {
+                        text: AdvisorState.has-scanned
+                            ? Tr.adv-empty-done-title
+                            : Tr.adv-empty-ready-title;
+                        color: AdvisorState.has-scanned ? #86efac : Theme.text;
+                        font-size: 13px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: AdvisorState.has-scanned
+                            ? Tr.adv-empty-done-sub
+                            : Tr.adv-empty-ready-sub;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if AdvisorState.recommendations.length > 0: Rectangle {
+                vertical-stretch: 1;
+                border-radius: 5px;
+                background: #1a1a1d;
+                border-width: 1px;
+                border-color: Theme.card-border;
+                clip: true;
+                Flickable {
+                    x: 8px;
+                    y: 8px;
+                    width: parent.width - 16px;
+                    height: parent.height - 16px;
+                    content-width: self.width;
+                    content-height: max(self.height, rec-list.preferred-height);
+                    rec-list := VerticalLayout {
+                        width: parent.width;
+                        spacing: 8px;
+                        alignment: start;
+                        for item in AdvisorState.recommendations: RecommendationCard {
+                            item: item;
+                            busy: AdvisorState.busy;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

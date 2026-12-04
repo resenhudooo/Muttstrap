@@ -6,6 +6,7 @@ pub mod dwm;
 pub mod elevation;
 pub mod file_dialog;
 pub mod hook;
+pub mod hw_probe;
 pub mod media;
 pub mod mem;
 pub mod pipe;
@@ -70,6 +71,76 @@ pub fn close_processes(names: &[&str], force: bool) {
 /// Kills one process and its child processes.
 pub fn kill_pid(pid: u32) {
     let _ = run("taskkill", &["/F", "/T", "/PID", &pid.to_string()]);
+}
+
+/// True when `a` and `b` refer to the same Windows executable path (case-insensitive).
+pub fn same_exe_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| {
+        let s = p.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+        s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+    };
+    if norm(a) == norm(b) {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => norm(&ca) == norm(&cb),
+        _ => false,
+    }
+}
+
+/// Closes any OTHER running process whose executable matches `target_exe` (never `current_pid` or
+/// self), waiting up to 2 seconds per matching process for lock release. Returns count closed.
+pub fn close_other_muttstrap(current_pid: u32, target_exe: &std::path::Path) -> usize {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+
+    let exe_name = target_exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Muttstrap.exe");
+    let self_pid = std::process::id();
+    let mut closed = 0usize;
+    for pid in pids_named(&[exe_name]) {
+        if pid == 0 || pid == current_pid || pid == self_pid {
+            continue;
+        }
+        let Some(img) = process_image(pid) else {
+            continue;
+        };
+        if !same_exe_path(&img, target_exe) {
+            continue;
+        }
+        // SAFETY: plain Win32 call; null handle means process exited or is inaccessible.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        if handle.is_null() {
+            continue;
+        }
+        // SAFETY: `handle` came from OpenProcess above with TERMINATE | SYNCHRONIZE and is closed once.
+        let exited = unsafe {
+            let _ = TerminateProcess(handle, 0);
+            let wait = WaitForSingleObject(handle, 2_000);
+            CloseHandle(handle);
+            wait == WAIT_OBJECT_0
+        };
+        if exited {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+#[cfg(test)]
+pub fn spawn_hidden_piped(exe: &std::path::Path, args: &[&str]) -> std::io::Result<std::process::Child> {
+    Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
 }
 
 /// Sets a REG_SZ value under HKEY_CURRENT_USER, creating the key if needed.

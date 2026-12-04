@@ -1,7 +1,10 @@
-// FastFlag Editor page with FFM flag API badges and conflict inspector.
+// FastFlag Editor page with FFM flag API badges, conflict inspector, badge-safe layout,
+// Delete All / Save as Preset actions, compact-name display mode, and smart JSON troubleshooter.
 import { Theme } from "../theme.slint";
 import { Tr } from "../i18n.slint";
+import { Prefs } from "../prefs.slint";
 import { Glyph, PageHeader, LightButton, DarkButton } from "../controls.slint";
+import { Toggle, ComboFace } from "../settings_controls.slint";
 
 export struct FlagRow {
     name: string,
@@ -14,6 +17,23 @@ export struct FlagRow {
     conflict: string,
     origin: string,  // "" = Muttstrap, "FFM" = FFM-only, "FFM+" = merged FFM won, "LOCAL+" = merged Muttstrap won
     deletable: bool,
+    display-name: string, // compact stripped name when Prefs.compact-flag-names is ON, else canonical name
+}
+
+export struct ImportDiagRow {
+    line: int,
+    col: int,
+    severity: int, // 0 = Auto-Fix (green), 1 = Syntax Error (red), 2 = Type Mismatch (red), 3 = White-Screen Risk (amber), 4 = Warning
+    badge: string,
+    message: string,
+    snippet: string,
+}
+
+export struct ImportDiffRow {
+    kind: int, // 0 = New (green), 1 = Updated (blue), 2 = Same (muted), 3 = Quarantined (amber)
+    badge: string,
+    name: string,
+    detail: string,
 }
 
 // Editor state shared with src/flag_editor.rs and src/known_flags.rs.
@@ -27,12 +47,34 @@ export global FlagEditor {
     in-out property <bool> dirty;         // changed since load -> Save writes fastflags.json
     in-out property <string> load-error;  // fastflags.json existed but could not be read or parsed
     in-out property <string> inspector-status: "";
-    // open dialog: "" none, "add", "edit", "import", "export", "export-merged"
+    in-out property <bool> confirm-clear: false;
+    in-out property <string> clear-notice: "";
+    in-out property <string> renderer-warning: "";
+    in-out property <bool> export-strip-prefixes: false;
+    // open dialog: "" none, "add", "edit", "import", "export", "export-merged", "save-preset"
     in-out property <string> dialog;
     in-out property <string> d-name;
     in-out property <string> d-value;
     in-out property <string> d-text;
     in-out property <string> d-error;
+    // Save as preset dialog state
+    in-out property <string> sp-name: "";
+    in-out property <string> sp-scope: "Global (every game)";
+    in-out property <[string]> sp-scope-options: ["Global (every game)", "Other game (by Place ID)"];
+    in-out property <string> sp-place-ids: "";
+    in-out property <string> sp-color: "#00d4aa";
+    in-out property <bool> sp-auto-run: false;
+    // Smart Import Troubleshooter state
+    in-out property <string> import-summary: "";
+    in-out property <string> import-repaired-text: "";
+    in-out property <int> import-ready-count: 0;
+    in-out property <int> import-fix-count: 0;
+    in-out property <int> import-error-count: 0;
+    in-out property <int> import-renderer-warn-count: 0;
+    in-out property <int> import-highlight-line: 0;
+    in-out property <string> import-highlight-snippet: "";
+    in-out property <[ImportDiagRow]> import-diags;
+    in-out property <[ImportDiffRow]> import-diff;
     // "Browse all flags" (src/known_flags.rs fills the results)
     in-out property <bool> browse-open: false;
     in-out property <string> browse-query;
@@ -50,13 +92,41 @@ export global FlagEditor {
     callback search-changed();
     callback refresh-known-flags();
     callback switch-target-mode(string);
+    callback clear-all-flags();
+    callback fix-renderer-flags();
+    callback save-as-preset(string, string, string, string, bool) -> string;
+    callback analyze-import(string);
+    callback import-pick-file();
+    callback toggle-compact-names();
 
     public function open(which: string) {
         self.d-name = "";
         self.d-value = "";
+        if which == "export" || which == "export-merged" {
+            self.export-strip-prefixes = false;
+        }
         self.d-text = which == "export" ? self.export-json()
             : which == "export-merged" ? self.export-merged() : "";
         self.d-error = "";
+        if which == "import" {
+            self.import-summary = "";
+            self.import-repaired-text = "";
+            self.import-ready-count = 0;
+            self.import-fix-count = 0;
+            self.import-error-count = 0;
+            self.import-renderer-warn-count = 0;
+            self.import-highlight-line = 0;
+            self.import-highlight-snippet = "";
+            self.import-diags = [];
+            self.import-diff = [];
+        }
+        if which == "save-preset" {
+            self.sp-name = "";
+            self.sp-scope = "Global (every game)";
+            self.sp-place-ids = "";
+            self.sp-color = "#00d4aa";
+            self.sp-auto-run = false;
+        }
         self.dialog = which;
     }
 }
@@ -103,7 +173,80 @@ component BadgePill inherits Rectangle {
     }
 }
 
-// Labelled one-line input used by the Add / Edit dialog.
+component ActionChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 24px;
+    width: lbl.preferred-width + 16px;
+    border-radius: 4px;
+    border-width: 1px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    border-color: root.danger ? #ef444480 : (root.active ? #00d4aa : Theme.dark-btn-border);
+    background: root.danger
+        ? (ta.has-hover && root.enabled ? #7f1d1d : #450a0a99)
+        : (root.active ? #134e4a : (ta.has-hover && root.enabled ? Theme.dark-btn-hover : Theme.dark-btn));
+    lbl := Text {
+        text: root.text;
+        color: root.danger ? #fca5a5 : (root.active ? #5eead4 : Theme.text-soft);
+        font-size: 10.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+component MiniCheck inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <bool> checked;
+    callback toggled(bool);
+    spacing: 7px;
+    alignment: start;
+    height: 22px;
+    Rectangle {
+        y: 4px;
+        width: 14px;
+        height: 14px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked ? #7ec7ff : #8a8a92;
+        background: root.checked ? #2a3e66 : #252528;
+        Path {
+            x: 2px;
+            y: 2px;
+            width: 10px;
+            height: 10px;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M 1.2 5.2 L 3.9 7.9 L 8.8 2.2";
+            stroke: #ffffff;
+            stroke-width: 1.4px;
+            visible: root.checked;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
+        }
+    }
+    Text {
+        text: root.label;
+        color: Theme.text-soft;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+}
+
+// Labelled one-line input used by the Add / Edit / Save-as-Preset dialogs.
 component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
@@ -184,8 +327,9 @@ export component FastFlagEditorPage inherits VerticalLayout {
             }
         }
     }
-    Rectangle { height: 20px; }
+    Rectangle { height: 18px; }
 
+    // Primary search + core action buttons
     HorizontalLayout {
         height: 34px;
         spacing: 8px;
@@ -223,10 +367,46 @@ export component FastFlagEditorPage inherits VerticalLayout {
     }
     Rectangle { height: 8px; }
 
-    // Hybrid Apply-Path Filter + Player/Studio Target + Inspector strip
+    // Secondary action bar: Save as preset, Delete all, Compact names, Inspector status & Refresh
     HorizontalLayout {
-        height: 28px;
+        height: 26px;
         spacing: 6px;
+        ActionChip {
+            text: "Save as preset";
+            enabled: FlagEditor.all.length > 0 && FlagEditor.target-mode == "player";
+            clicked => { FlagEditor.open("save-preset"); }
+        }
+        ActionChip {
+            text: "Delete all";
+            danger: true;
+            enabled: FlagEditor.all.length > 0;
+            clicked => { FlagEditor.confirm-clear = true; }
+        }
+        ActionChip {
+            text: Prefs.compact-flag-names ? "Compact names: ON" : "Compact names";
+            active: Prefs.compact-flag-names;
+            clicked => { FlagEditor.toggle-compact-names(); }
+        }
+        Text {
+            text: FlagEditor.inspector-status != "" ? FlagEditor.inspector-status : Tr.ffe-hybrid-fastflag-inspector-ready;
+            color: Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        ActionChip {
+            text: Tr.ffe-refresh-flags;
+            clicked => { FlagEditor.refresh-known-flags(); }
+        }
+    }
+    Rectangle { height: 6px; }
+
+    // Hybrid Apply-Path Filter + Player/Studio Target strip
+    HorizontalLayout {
+        height: 26px;
+        spacing: 6px;
+        alignment: start;
         for tpair in [
             { id: "player", label: Tr.ffe-player },
             { id: "studio", label: Tr.ffe-studio },
@@ -250,7 +430,7 @@ export component FastFlagEditorPage inherits VerticalLayout {
                 clicked => { FlagEditor.switch-target-mode(tpair.id); }
             }
         }
-        Rectangle { width: 1px; height: 18px; background: Theme.divider; }
+        Rectangle { width: 1px; height: 18px; y: 3px; background: Theme.divider; }
         for fpair in [
             { id: 0, label: Tr.c-all },
             { id: 1, label: Tr.ffe-available },
@@ -281,33 +461,109 @@ export component FastFlagEditorPage inherits VerticalLayout {
                 }
             }
         }
-        Text {
-            text: FlagEditor.inspector-status != "" ? FlagEditor.inspector-status : Tr.ffe-hybrid-fastflag-inspector-ready;
-            color: Theme.text-muted;
-            font-size: 11px;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-            overflow: elide;
-        }
+    }
+
+    // Inline confirmation banner for Delete All
+    if FlagEditor.confirm-clear: VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 8px; }
         Rectangle {
-            width: rl.preferred-width + 18px;
-            height: 24px;
-            border-radius: 4px;
+            border-radius: 6px;
+            background: #7f1d1d55;
             border-width: 1px;
-            border-color: Theme.dark-btn-border;
-            background: rta.has-hover ? Theme.dark-btn-hover : Theme.dark-btn;
-            rl := Text {
-                text: Tr.ffe-refresh-flags;
-                color: Theme.text-soft;
-                font-size: 10.5px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            rta := TouchArea {
-                clicked => { FlagEditor.refresh-known-flags(); }
+            border-color: #f8717188;
+            HorizontalLayout {
+                padding: 12px;
+                spacing: 10px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: "Delete all " + FlagEditor.all.length + " FastFlag(s)?";
+                        color: #fecaca;
+                        font-size: 12px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: FlagEditor.target-mode == "studio"
+                            ? "This empties studio-fastflags.json immediately."
+                            : "This clears fastflags.json, your active profile, and writes {} to Roblox ClientAppSettings.json.";
+                        color: #fca5a5;
+                        font-size: 10.5px;
+                        wrap: word-wrap;
+                    }
+                }
+                DarkButton {
+                    height: 30px;
+                    text: Tr.btn-cancel;
+                    clicked => { FlagEditor.confirm-clear = false; }
+                }
+                LightButton {
+                    height: 30px;
+                    text: "Confirm Delete All";
+                    clicked => { FlagEditor.clear-all-flags(); }
+                }
             }
         }
     }
+
+    // Blank white-screen boot renderer hazard warning banner
+    if FlagEditor.renderer-warning != "": VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 8px; }
+        Rectangle {
+            border-radius: 6px;
+            background: #78350f66;
+            border-width: 1px;
+            border-color: #f59e0b88;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: FlagEditor.renderer-warning;
+                    color: #fde68a;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                ActionChip {
+                    text: "Fix to safe D3D11";
+                    active: true;
+                    clicked => { FlagEditor.fix-renderer-flags(); }
+                }
+            }
+        }
+    }
+
+    // Informational clear / prefix normalization notice banner
+    if FlagEditor.clear-notice != "": VerticalLayout {
+        spacing: 0px;
+        Rectangle { height: 8px; }
+        Rectangle {
+            border-radius: 6px;
+            background: #1e3a5f55;
+            border-width: 1px;
+            border-color: #60a5fa66;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 10px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: FlagEditor.clear-notice;
+                    color: #bfdbfe;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                ActionChip {
+                    text: "Dismiss";
+                    clicked => { FlagEditor.clear-notice = ""; }
+                }
+            }
+        }
+    }
+
     Rectangle { height: 8px; }
 
     Rectangle {
@@ -324,10 +580,10 @@ export component FastFlagEditorPage inherits VerticalLayout {
                     padding-left: 16px;
                     padding-right: 12px;
                     spacing: 12px;
-                    Text { preferred-width: 0px; horizontal-stretch: 48; text: Tr.ffe-name; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Text { preferred-width: 0px; horizontal-stretch: 28; text: Tr.ffe-value; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Text { width: 120px; text: Tr.ffe-status; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Rectangle { width: 64px; }
+                    Text { preferred-width: 0px; min-width: 120px; horizontal-stretch: 45; text: Tr.ffe-name; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { preferred-width: 0px; min-width: 80px; horizontal-stretch: 25; text: Tr.ffe-value; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Text { min-width: 140px; horizontal-stretch: 0; text: Tr.ffe-status; color: Theme.text-muted; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: right; }
+                    Rectangle { width: 64px; horizontal-stretch: 0; }
                 }
                 Rectangle { y: parent.height - 1px; height: 1px; background: Theme.divider; }
             }
@@ -351,10 +607,21 @@ export component FastFlagEditorPage inherits VerticalLayout {
                     HorizontalLayout {
                         height: 28px;
                         spacing: 12px;
-                        Text { preferred-width: 0px; horizontal-stretch: 48; text: row.name; color: Theme.text; font-family: Theme.mono; font-size: 13px; vertical-alignment: center; overflow: elide; }
                         Text {
                             preferred-width: 0px;
-                            horizontal-stretch: 28;
+                            min-width: 120px;
+                            horizontal-stretch: 45;
+                            text: row.display-name != "" ? row.display-name : row.name;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Text {
+                            preferred-width: 0px;
+                            min-width: 80px;
+                            horizontal-stretch: 25;
                             text: row.live-value != "" ? (row.value + Tr.ffe-live + row.live-value + "]") : row.value;
                             color: Theme.text;
                             font-family: Theme.mono;
@@ -362,10 +629,14 @@ export component FastFlagEditorPage inherits VerticalLayout {
                             vertical-alignment: center;
                             overflow: elide;
                         }
+                        // Natural-fitting badge strip (horizontal-stretch: 0, no cramped fixed 120px width)
+                        // so FFM+ / Live Only / Overridden NEVER overlap the right action buttons.
                         HorizontalLayout {
-                            width: 120px;
+                            horizontal-stretch: 0;
+                            min-width: 140px;
+                            padding-right: 4px;
                             spacing: 4px;
-                            alignment: start;
+                            alignment: end;
                             if row.origin != "": VerticalLayout {
                                 alignment: center;
                                 BadgePill {
@@ -393,6 +664,7 @@ export component FastFlagEditorPage inherits VerticalLayout {
                         }
                         HorizontalLayout {
                             width: 64px;
+                            horizontal-stretch: 0;
                             spacing: 8px;
                             alignment: end;
                             VerticalLayout {
@@ -433,10 +705,19 @@ export component FastFlagEditorPage inherits VerticalLayout {
 component DialogButtons inherits HorizontalLayout {
     in property <string> primary;
     in property <string> cancel: "Cancel";
+    in property <bool> primary-enabled: true;
     callback accept();
     spacing: 8px;
     alignment: end;
-    LightButton { text: root.primary; clicked => { root.accept(); } }
+    LightButton {
+        text: root.primary;
+        opacity: root.primary-enabled ? 1.0 : 0.45;
+        clicked => {
+            if root.primary-enabled {
+                root.accept();
+            }
+        }
+    }
     DarkButton { text: root.cancel; clicked => { FlagEditor.dialog = ""; } }
 }
 
@@ -448,44 +729,77 @@ component ErrorText inherits Text {
 
 export component FlagEditorDialog inherits Rectangle {
     property <bool> is-flag: FlagEditor.dialog == "add" || FlagEditor.dialog == "edit";
+    property <bool> is-import: FlagEditor.dialog == "import";
+    property <bool> is-export: FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged";
+    property <bool> is-save-preset: FlagEditor.dialog == "save-preset";
     background: #000000a0;
     TouchArea { }
 
     Rectangle {
-        width: max(440px, root.width * 0.4);
-        height: body.preferred-height;
+        width: root.is-import ? min(780px, root.width - 40px) : max(460px, root.width * 0.42);
+        height: min(body.preferred-height, root.height - 40px);
         border-radius: 6px;
         background: #2d2d2d;
         border-width: 1px;
         border-color: Theme.dark-btn-border;
         drop-shadow-blur: 24px;
         drop-shadow-color: #00000080;
+        clip: true;
+
         body := VerticalLayout {
             padding: 20px;
-            spacing: 14px;
+            spacing: 12px;
             alignment: start;
-            Text {
-                text: FlagEditor.dialog == "add" ? Tr.btn-add-flag
-                    : FlagEditor.dialog == "edit" ? Tr.ffe-edit-flag
-                    : FlagEditor.dialog == "import" ? Tr.btn-import-json
-                    : FlagEditor.dialog == "export-merged" ? Tr.ffe-export-merged-json-muttstrap-ffm
-                    : Tr.btn-export-json;
-                color: Theme.text;
-                font-size: 16px;
-                font-weight: 600;
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: FlagEditor.dialog == "add" ? Tr.btn-add-flag
+                        : FlagEditor.dialog == "edit" ? Tr.ffe-edit-flag
+                        : FlagEditor.dialog == "import" ? Tr.btn-import-json
+                        : FlagEditor.dialog == "export-merged" ? Tr.ffe-export-merged-json-muttstrap-ffm
+                        : FlagEditor.dialog == "save-preset" ? "Save FastFlags as Preset"
+                        : Tr.btn-export-json;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                if root.is-import: DarkButton {
+                    height: 30px;
+                    text: "Import file";
+                    clicked => { FlagEditor.import-pick-file(); }
+                }
+                if root.is-import && FlagEditor.import-fix-count > 0 && FlagEditor.import-repaired-text != "": ActionChip {
+                    text: "Apply Auto-Fixes to Text";
+                    active: true;
+                    clicked => {
+                        FlagEditor.d-text = FlagEditor.import-repaired-text;
+                        FlagEditor.analyze-import(FlagEditor.d-text);
+                    }
+                }
             }
+
+            // ---- Add / Edit single flag ----
             if root.is-flag: VerticalLayout {
-                spacing: 14px;
+                spacing: 12px;
                 function submit() {
                     FlagEditor.d-error = FlagEditor.submit-flag(FlagEditor.d-name, FlagEditor.d-value);
                     if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
                 }
                 Field {
                     label: Tr.ffe-flag-name;
-                    placeholder: "FFlagExample";
+                    placeholder: "FFlagDebugSkyGray (or DebugSkyGray)";
                     read-only: FlagEditor.dialog == "edit";
                     text <=> FlagEditor.d-name;
                     accepted => { parent.submit(); }
+                }
+                Text {
+                    text: "Prefix casing (e.g. fflagdebugskygray) and missing prefixes (e.g. DebugSkyGray) are normalized automatically.";
+                    color: Theme.text-dim;
+                    font-size: 10px;
+                    wrap: word-wrap;
                 }
                 Field {
                     label: Tr.ffe-value;
@@ -499,15 +813,112 @@ export component FlagEditorDialog inherits Rectangle {
                     accept => { parent.submit(); }
                 }
             }
-            if !root.is-flag: VerticalLayout {
-                spacing: 14px;
+
+            // ---- Save as preset ----
+            if root.is-save-preset: VerticalLayout {
+                spacing: 12px;
+                function submit-preset() {
+                    FlagEditor.d-error = FlagEditor.save-as-preset(
+                        FlagEditor.sp-name,
+                        FlagEditor.sp-scope,
+                        FlagEditor.sp-place-ids,
+                        FlagEditor.sp-color,
+                        FlagEditor.sp-auto-run,
+                    );
+                    if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
+                }
                 Text {
-                    text: FlagEditor.dialog == "import"
-                        ? Tr.ffe-paste-a-json-object-of
-                        : Tr.ffe-your-flags-as-json-copy;
+                    text: "Saves all " + FlagEditor.all.length + " current FastFlag Editor flags as a reusable preset in Flag Presets > My presets.";
                     color: Theme.text-muted;
                     font-size: 11px;
                     wrap: word-wrap;
+                }
+                Field {
+                    label: "Preset name";
+                    placeholder: "e.g. Low Latency PvP";
+                    text <=> FlagEditor.sp-name;
+                    accepted => { parent.submit-preset(); }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Scope (which game)"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                    ComboFace {
+                        width: 280px;
+                        value <=> FlagEditor.sp-scope;
+                        options: FlagEditor.sp-scope-options;
+                    }
+                }
+                if FlagEditor.sp-scope == "Other game (by Place ID)": Field {
+                    label: "Place IDs (comma separated)";
+                    placeholder: "e.g. 2753915549, 4442272183";
+                    text <=> FlagEditor.sp-place-ids;
+                    accepted => { parent.submit-preset(); }
+                }
+                VerticalLayout {
+                    spacing: 6px;
+                    Text { text: "Colour"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for sw in [
+                            { hex: "#00d4aa", col: #00d4aa },
+                            { hex: "#3b82f6", col: #3b82f6 },
+                            { hex: "#a855f7", col: #a855f7 },
+                            { hex: "#ec4899", col: #ec4899 },
+                            { hex: "#f59e0b", col: #f59e0b },
+                            { hex: "#ef4444", col: #ef4444 },
+                            { hex: "#22c55e", col: #22c55e },
+                        ]: Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: sw.col;
+                            border-width: FlagEditor.sp-color == sw.hex ? 2.5px : 1px;
+                            border-color: FlagEditor.sp-color == sw.hex ? #ffffff : #00000055;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { FlagEditor.sp-color = sw.hex; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text { text: "Auto-execute"; color: Theme.text; font-size: 11.5px; font-weight: 600; }
+                        Text { text: "Automatically apply this preset on launch / join matching its scope."; color: Theme.text-muted; font-size: 10px; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Toggle { checked <=> FlagEditor.sp-auto-run; }
+                    }
+                }
+                if FlagEditor.d-error != "": ErrorText { text: FlagEditor.d-error; }
+                DialogButtons {
+                    primary: "Save preset";
+                    accept => { parent.submit-preset(); }
+                }
+            }
+
+            // ---- Export JSON / Export Merged ----
+            if root.is-export: VerticalLayout {
+                spacing: 12px;
+                Text {
+                    text: Tr.ffe-your-flags-as-json-copy;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                MiniCheck {
+                    label: "Strip prefixes on Export (e.g. FFlagDebugSkyGray -> DebugSkyGray)";
+                    checked <=> FlagEditor.export-strip-prefixes;
+                    toggled => {
+                        FlagEditor.d-text = FlagEditor.dialog == "export-merged"
+                            ? FlagEditor.export-merged()
+                            : FlagEditor.export-json();
+                    }
                 }
                 Rectangle {
                     height: 260px;
@@ -521,11 +932,11 @@ export component FlagEditorDialog inherits Rectangle {
                         y: 8px;
                         width: parent.width - 20px;
                         height: parent.height - 16px;
-                        content-height: max(self.height, jt.preferred-height);
-                        jt := TextInput {
+                        content-height: max(self.height, ejt.preferred-height);
+                        ejt := TextInput {
                             width: parent.width;
                             text <=> FlagEditor.d-text;
-                            read-only: FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged";
+                            read-only: true;
                             single-line: false;
                             wrap: word-wrap;
                             color: Theme.text-soft;
@@ -534,18 +945,252 @@ export component FlagEditorDialog inherits Rectangle {
                         }
                     }
                 }
+                DialogButtons {
+                    primary: Tr.c-copy;
+                    cancel: Tr.btn-close;
+                    accept => {
+                        ejt.select-all();
+                        ejt.copy();
+                    }
+                }
+            }
+
+            // ---- Smart Troubleshooter Import JSON / File ----
+            if root.is-import: VerticalLayout {
+                spacing: 10px;
+                Text {
+                    text: "Paste JSON, FFM exports, base64, or Key=Value lines — or click Import file. Syntax issues, comments, trailing/missing commas, and prefix casing are repaired automatically.";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+
+                // Live summary strip
+                if FlagEditor.import-summary != "": Rectangle {
+                    border-radius: 5px;
+                    background: FlagEditor.import-error-count > 0 ? #7f1d1d44
+                        : (FlagEditor.import-renderer-warn-count > 0 ? #78350f44 : #14532d44);
+                    border-width: 1px;
+                    border-color: FlagEditor.import-error-count > 0 ? #f8717166
+                        : (FlagEditor.import-renderer-warn-count > 0 ? #f59e0b66 : #4ade8066);
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: FlagEditor.import-summary;
+                            color: Theme.text;
+                            font-size: 11px;
+                            font-weight: 600;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Highlighted jump target line indicator
+                if FlagEditor.import-highlight-line > 0: Rectangle {
+                    border-radius: 4px;
+                    background: #24335c;
+                    border-width: 1px;
+                    border-color: #60a5fa88;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        spacing: 8px;
+                        Text {
+                            text: "Line " + FlagEditor.import-highlight-line + ":";
+                            color: #93c5fd;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: FlagEditor.import-highlight-snippet;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Editable paste / code box
+                Rectangle {
+                    height: 175px;
+                    border-radius: 4px;
+                    background: Theme.search-bg;
+                    border-width: 1px;
+                    border-color: ijt.has-focus ? #6a6a6a : Theme.dark-btn-border;
+                    clip: true;
+                    import-flick := Flickable {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        content-height: max(self.height, ijt.preferred-height);
+                        ijt := TextInput {
+                            width: parent.width;
+                            text <=> FlagEditor.d-text;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-soft;
+                            font-family: Theme.mono;
+                            font-size: 11px;
+                            edited => { FlagEditor.analyze-import(self.text); }
+                        }
+                    }
+                }
+
+                // Diagnostics & Auto-Fix Summary + Incoming Diff Preview side-by-side
+                if FlagEditor.import-diags.length > 0 || FlagEditor.import-diff.length > 0: HorizontalLayout {
+                    height: 150px;
+                    spacing: 10px;
+
+                    if FlagEditor.import-diags.length > 0: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 5px;
+                        background: #1c1c20;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        clip: true;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            Text {
+                                text: "Diagnostics & Auto-Fixes (" + FlagEditor.import-diags.length + ") — click to jump";
+                                color: Theme.text-muted;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                            }
+                            Flickable {
+                                vertical-stretch: 1;
+                                content-height: diag-col.preferred-height;
+                                diag-col := VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for d in FlagEditor.import-diags: Rectangle {
+                                        border-radius: 4px;
+                                        background: dta.has-hover ? #ffffff14 : #ffffff08;
+                                        border-width: FlagEditor.import-highlight-line == d.line && d.line > 0 ? 1px : 0px;
+                                        border-color: #60a5fa;
+                                        HorizontalLayout {
+                                            padding: 6px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: start;
+                                                BadgePill {
+                                                    label: d.badge;
+                                                    bg: d.severity == 0 ? #14532d : (d.severity == 1 || d.severity == 2 ? #7f1d1d : #78350f);
+                                                    fg: d.severity == 0 ? #86efac : (d.severity == 1 || d.severity == 2 ? #fca5a5 : #fde68a);
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: (d.line > 0 ? ("L" + d.line + (d.col > 1 ? (":" + d.col) : "") + "  ") : "") + d.message;
+                                                    color: d.severity == 1 || d.severity == 2 ? #fca5a5 : (d.severity == 3 ? #fde68a : Theme.text-soft);
+                                                    font-size: 10.5px;
+                                                    wrap: word-wrap;
+                                                }
+                                                if d.snippet != "": Text {
+                                                    text: d.snippet;
+                                                    color: Theme.text-dim;
+                                                    font-family: Theme.mono;
+                                                    font-size: 10px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                        dta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                if d.line > 0 {
+                                                    FlagEditor.import-highlight-line = d.line;
+                                                    FlagEditor.import-highlight-snippet = d.snippet;
+                                                    import-flick.content-y = -max(0px, (d.line - 2) * 15px);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if FlagEditor.import-diff.length > 0: Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: 5px;
+                        background: #1c1c20;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        clip: true;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            Text {
+                                text: "Incoming Preview (" + FlagEditor.import-diff.length + ")";
+                                color: Theme.text-muted;
+                                font-size: 10.5px;
+                                font-weight: 700;
+                            }
+                            Flickable {
+                                vertical-stretch: 1;
+                                content-height: diff-col.preferred-height;
+                                diff-col := VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for item in FlagEditor.import-diff: Rectangle {
+                                        border-radius: 4px;
+                                        background: #ffffff06;
+                                        HorizontalLayout {
+                                            padding: 5px;
+                                            spacing: 6px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                BadgePill {
+                                                    label: item.badge;
+                                                    bg: item.kind == 0 ? #14532d : (item.kind == 1 ? #1e3a5f : (item.kind == 3 ? #78350f : #2d2f36));
+                                                    fg: item.kind == 0 ? #86efac : (item.kind == 1 ? #93c5fd : (item.kind == 3 ? #fde68a : Theme.text-muted));
+                                                }
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                spacing: 1px;
+                                                Text {
+                                                    text: item.name;
+                                                    color: Theme.text;
+                                                    font-family: Theme.mono;
+                                                    font-size: 10.5px;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: item.detail;
+                                                    color: Theme.text-muted;
+                                                    font-family: Theme.mono;
+                                                    font-size: 10px;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if FlagEditor.d-error != "": ErrorText { text: FlagEditor.d-error; }
                 DialogButtons {
-                    primary: FlagEditor.dialog == "import" ? Tr.ffe-import : Tr.c-copy;
-                    cancel: (FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged") ? Tr.btn-close : Tr.btn-cancel;
+                    primary: FlagEditor.import-ready-count > 0 ? ("Apply Import (" + FlagEditor.import-ready-count + ")") : Tr.ffe-import;
+                    primary-enabled: FlagEditor.d-text != "" && FlagEditor.import-error-count == 0;
+                    cancel: Tr.btn-cancel;
                     accept => {
-                        if FlagEditor.dialog == "export" || FlagEditor.dialog == "export-merged" {
-                            jt.select-all();
-                            jt.copy();
-                        } else {
-                            FlagEditor.d-error = FlagEditor.import-json(FlagEditor.d-text);
-                            if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
-                        }
+                        FlagEditor.d-error = FlagEditor.import-json(FlagEditor.d-text);
+                        if FlagEditor.d-error == "" { FlagEditor.dialog = ""; }
                     }
                 }
             }

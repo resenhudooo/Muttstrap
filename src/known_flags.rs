@@ -8,7 +8,7 @@ use crate::settings::{self, Settings};
 use crate::{live_flags, AppWindow, FlagEditor};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +29,10 @@ struct CachedFlags {
 pub struct KnownSet {
     /// Uppercase -> canonical casing
     canonical: BTreeMap<String, String>,
+    /// O(1) lookup: uppercase full prefixed name -> canonical casing
+    canonical_ci: HashMap<String, String>,
+    /// O(1) lookup: uppercase bare clean name -> canonical prefixed casing
+    by_clean_upper: HashMap<String, String>,
     /// Uppercase fast membership (both prefixed full names and bare clean names)
     upper: HashSet<String>,
     /// Roblox build version reported by the flag/offset API (e.g. "version-2c6fd5e09aaf4cfa")
@@ -62,8 +66,21 @@ impl KnownSet {
                 upper.insert(clean);
             }
         }
+        let mut canonical_ci = HashMap::with_capacity(canonical.len());
+        let mut by_clean_upper = HashMap::with_capacity(canonical.len());
+        for (u, name) in &canonical {
+            if fastflags::has_valid_prefix(name) {
+                canonical_ci.insert(u.clone(), name.clone());
+                let clean = fastflags::clean_flag_name(name).to_ascii_uppercase();
+                if !clean.is_empty() {
+                    by_clean_upper.entry(clean).or_insert_with(|| name.clone());
+                }
+            }
+        }
         Self {
             canonical,
+            canonical_ci,
+            by_clean_upper,
             upper,
             target_build,
             source_id,
@@ -88,6 +105,21 @@ impl KnownSet {
         }
         let clean = fastflags::clean_flag_name(trimmed).to_ascii_uppercase();
         !clean.is_empty() && self.upper.contains(&clean)
+    }
+
+    /// O(1) canonical casing lookup against this set (no scanning, no cloning).
+    /// Prefixed names match exact full name only; bare names match by clean suffix.
+    pub fn lookup_canonical_in(&self, raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if fastflags::is_prefixed_flag_name(trimmed) {
+            self.canonical_ci.get(&upper).cloned()
+        } else {
+            self.by_clean_upper.get(&upper).cloned()
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -246,6 +278,22 @@ pub fn save_cache(path: &Path, set: &KnownSet) -> Result<(), String> {
 
 pub fn snapshot() -> Option<KnownSet> {
     STATE.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+/// Zero-clone O(1) canonical casing lookup against the currently loaded `KnownSet`.
+pub fn lookup_canonical(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    guard.as_ref().and_then(|set| set.lookup_canonical_in(trimmed))
+}
+
+#[cfg(test)]
+pub fn set_for_test(set: Option<KnownSet>) -> Option<KnownSet> {
+    let mut guard = STATE.lock().unwrap_or_else(|p| p.into_inner());
+    std::mem::replace(&mut *guard, set)
 }
 
 /// Evaluates each user flag for 3-tier apply path (`Available`, `Live Only`, `Unknown`)
@@ -554,5 +602,35 @@ mod tests {
         assert_eq!(live_only[0].apply_tier(), 1);
 
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn lookup_canonical_is_o1_on_16k_known_set() {
+        let mut names: Vec<String> = (0..16_000).map(|i| format!("FFlagSyntheticCatalogItem{i:05}")).collect();
+        names.push("DFFlagDisableDPIScale".into());
+        let set = KnownSet::from_names(names);
+
+        assert_eq!(
+            set.lookup_canonical_in("fflagsyntheticcatalogitem12345").as_deref(),
+            Some("FFlagSyntheticCatalogItem12345")
+        );
+        assert_eq!(
+            set.lookup_canonical_in("SyntheticCatalogItem12345").as_deref(),
+            Some("FFlagSyntheticCatalogItem12345")
+        );
+        assert_eq!(set.lookup_canonical_in("DFFlagSyntheticCatalogItem12345"), None);
+
+        let started = std::time::Instant::now();
+        for i in 0..2_000 {
+            let idx = (i * 7) % 16_000;
+            let q = if i % 2 == 0 {
+                format!("fflagsyntheticcatalogitem{idx:05}")
+            } else {
+                format!("SyntheticCatalogItem{idx:05}")
+            };
+            let found = set.lookup_canonical_in(&q);
+            assert_eq!(found, Some(format!("FFlagSyntheticCatalogItem{idx:05}")));
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "lookup took {:?}", started.elapsed());
     }
 }

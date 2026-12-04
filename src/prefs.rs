@@ -79,6 +79,9 @@ pub const AFTER_LAUNCH: [(&str, &str); 3] =
 pub fn load(app: &AppWindow, s: &Settings) {
     let p = app.global::<Prefs>();
     p.set_allow_manage_fast_flags(s.switch(settings::MANAGE_FAST_FLAGS));
+    p.set_vanilla_no_flags(s.switch(settings::VANILLA_NO_FLAGS));
+    p.set_compact_flag_names(s.switch(settings::COMPACT_FLAG_NAMES));
+    p.set_primary_injector_ffm(s.switch(settings::PRIMARY_INJECTOR_FFM));
     p.set_fps_limit(settings::fps_limit(s).to_string().into());
     p.set_mesh_detail(r_bool(s, "meshDetailEnabled"));
     let msaa = r_str(s, "msaaQuality");
@@ -194,6 +197,9 @@ pub fn store(app: &AppWindow, s: &Settings) {
     };
     let sw = |(k, d): settings::Switch, v: bool| b(k, d, v);
     sw(settings::MANAGE_FAST_FLAGS, p.get_allow_manage_fast_flags());
+    sw(settings::VANILLA_NO_FLAGS, p.get_vanilla_no_flags());
+    sw(settings::COMPACT_FLAG_NAMES, p.get_compact_flag_names());
+    sw(settings::PRIMARY_INJECTOR_FFM, p.get_primary_injector_ffm());
     sw(settings::PROTOCOL_INTERCEPTION, p.get_protocol_interception());
     sw(settings::FORCE_LIVE_CHANNEL, p.get_force_live_channel());
     sw(settings::LIVE_FAST_FLAGS, p.get_live_injection());
@@ -330,8 +336,15 @@ pub fn store(app: &AppWindow, s: &Settings) {
 /// Writes the computed flag set into Roblox's ClientAppSettings.json targets.
 pub fn apply_flags(s: &Settings, roblox_exe: Option<&std::path::Path>) -> Result<usize, String> {
     if !cfg!(test) {
+        if s.switch(settings::PRIMARY_INJECTOR_FFM) {
+            crate::log::line(
+                "Sync",
+                "Primary FastFlag Injector is FFM — skipping ClientAppSettings.json write.",
+            );
+            return Ok(0);
+        }
         let ffm_st = crate::ffm_bridge::status(s);
-        if crate::ffm_bridge::should_skip_startup_json(s, &ffm_st) {
+        if !s.switch(settings::VANILLA_NO_FLAGS) && crate::ffm_bridge::should_skip_startup_json(s, &ffm_st) {
             crate::log::line(
                 "Sync",
                 &format!(
@@ -343,8 +356,16 @@ pub fn apply_flags(s: &Settings, roblox_exe: Option<&std::path::Path>) -> Result
         }
     }
     let user = std::fs::read_to_string(fastflags::user_flags_path()).unwrap_or_else(|_| "{}".into());
-    let flags = fastflags::compute(s, &user);
-    fastflags::write_targets(&fastflags::targets(roblox_exe), &fastflags::to_json(&flags))
+    let (flags, warnings) = fastflags::compute_checked(s, &user);
+    for w in warnings {
+        crate::log::line("Flags", &w);
+    }
+    let bytes = fastflags::to_json(&flags);
+    let written = fastflags::write_targets_verified(&fastflags::targets(roblox_exe), &bytes)?;
+    if flags.is_empty() {
+        fastflags::handle_empty_flags_if_running(s);
+    }
+    Ok(written)
 }
 
 /// Syncs DirectX `UserGpuPreferences`, NVIDIA `.nip`, and AMD `LodAdj` from `gpuPerfMode` / `noTextureMode`.

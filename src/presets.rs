@@ -6,9 +6,9 @@ use crate::settings::Settings;
 use crate::{ActiveChip, AppWindow, GameProfileRow, MyPresetRow, PresetFlagsPrefs, PresetGameRow, PresetVariantRow};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const LOG_CAT: &str = "Presets";
 const CATALOG_TSV: &str = include_str!("../assets/presets/preset_catalog.tsv");
@@ -115,6 +115,9 @@ pub struct UserPreset {
     pub auto_run: bool,
     /// flag names switched off in the editor (kept in the preset, not applied)
     pub disabled: Vec<String>,
+    /// hidden from visible My presets cards while keeping config in user-presets.json
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 impl UserPreset {
@@ -189,11 +192,29 @@ pub fn save_user_preset(path: &std::path::Path, mut preset: UserPreset) -> Resul
     if preset.color.trim().is_empty() {
         preset.color = "#00d4aa".into();
     }
+    if preset.hidden {
+        preset.auto_run = false;
+    }
     let mut list = load_user_presets(path);
     if let Some(slot) = list.iter_mut().find(|p| p.id.eq_ignore_ascii_case(&preset.id)) {
         *slot = preset;
     } else {
         list.push(preset);
+    }
+    write_user_presets(path, &list)?;
+    Ok(list)
+}
+
+/// Hides or restores a preset in `user-presets.json`.
+/// Hiding also turns `auto_run` off while preserving the preset's saved flags and metadata.
+pub fn set_preset_hidden(path: &std::path::Path, id: &str, hidden: bool) -> Result<Vec<UserPreset>, String> {
+    let mut list = load_user_presets(path);
+    let Some(slot) = list.iter_mut().find(|p| p.id.eq_ignore_ascii_case(id)) else {
+        return Err("That preset no longer exists.".into());
+    };
+    slot.hidden = hidden;
+    if hidden {
+        slot.auto_run = false;
     }
     write_user_presets(path, &list)?;
     Ok(list)
@@ -330,14 +351,106 @@ pub fn raw_preset_json(preset_id: &str) -> Option<&'static str> {
         .map(|(_, json)| *json)
 }
 
-pub fn filter_games<'a>(all: &'a [GameGroup], query: &str) -> Vec<&'a GameGroup> {
+fn bundled_flags_cached(preset_id: &str) -> &'static [(String, String)] {
+    static CACHE: OnceLock<HashMap<String, Vec<(String, String)>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| {
+        let mut m = HashMap::with_capacity(BUNDLED_PRESETS.len());
+        for (id, raw) in BUNDLED_PRESETS {
+            if let Ok(flags) = sanitize_preset(raw) {
+                m.insert(id.to_ascii_lowercase(), flags);
+            }
+        }
+        m
+    });
+    map.get(&preset_id.to_ascii_lowercase()).map_or(&[], Vec::as_slice)
+}
+
+fn match_flag_list(flags: &[(String, String)], q_lower: &str) -> Option<String> {
+    let mut first: Option<&str> = None;
+    let mut seen: HashSet<String> = HashSet::new();
+    for (name, _) in flags {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains(q_lower) && seen.insert(lower) && first.is_none() {
+            first = Some(name.as_str());
+        }
+    }
+    first.map(|f| {
+        let extra = seen.len().saturating_sub(1);
+        if extra == 0 {
+            format!("Matches {f}")
+        } else {
+            format!("Matches {f} (+{extra})")
+        }
+    })
+}
+
+/// Checks whether a user preset matches `query` (by name, game/scope, Place ID, or any flag name).
+/// Returns `Some(match_hint)` when matched (empty string when matched purely by preset name).
+pub fn match_user_preset(preset: &UserPreset, query: &str) -> Option<String> {
     let q = query.trim().to_ascii_lowercase();
     if q.is_empty() {
-        return all.iter().collect();
+        return Some(String::new());
     }
-    all.iter()
-        .filter(|g| g.name.to_ascii_lowercase().contains(&q) || g.tag.to_ascii_lowercase().contains(&q))
-        .collect()
+    let flag_hint = match_flag_list(&preset.flags, &q);
+    if let Some(hint) = flag_hint {
+        return Some(hint);
+    }
+    if preset.name.to_ascii_lowercase().contains(&q) {
+        return Some(String::new());
+    }
+    if let Some(pid) = crate::auto_presets::parse_place_ids(&preset.place_ids)
+        .into_iter()
+        .map(|id| id.to_string())
+        .find(|s| s.contains(&q))
+    {
+        return Some(format!("Place ID {pid}"));
+    }
+    let scope_lbl = crate::preset_editor::scope_label(&preset.scope);
+    if preset.scope.to_ascii_lowercase().contains(&q) || scope_lbl.to_ascii_lowercase().contains(&q) {
+        return Some(format!("Game: {scope_lbl}"));
+    }
+    None
+}
+
+/// Searches catalog game groups by game name/tag, bundled preset name, or any bundled flag name.
+pub fn search_games<'a>(all: &'a [GameGroup], query: &str) -> Vec<(&'a GameGroup, String)> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return all.iter().map(|g| (g, String::new())).collect();
+    }
+    let mut out = Vec::new();
+    for g in all {
+        let game_hit = g.name.to_ascii_lowercase().contains(&q) || g.tag.to_ascii_lowercase().contains(&q);
+        let mut preset_hit: Option<&str> = None;
+        let mut combined_flags: Vec<(String, String)> = Vec::new();
+        for entry in &g.presets {
+            if preset_hit.is_none()
+                && (entry.preset_id.to_ascii_lowercase().contains(&q)
+                    || entry.label.to_ascii_lowercase().contains(&q))
+            {
+                preset_hit = Some(entry.preset_id.as_str());
+            }
+            for (k, v) in bundled_flags_cached(&entry.preset_id) {
+                if k.to_ascii_lowercase().contains(&q) {
+                    combined_flags.push((k.clone(), v.clone()));
+                }
+            }
+        }
+        let flag_hint = match_flag_list(&combined_flags, &q);
+        if let Some(hint) = flag_hint {
+            out.push((g, hint));
+        } else if game_hit {
+            out.push((g, String::new()));
+        } else if let Some(pid) = preset_hit {
+            out.push((g, format!("Preset: {pid}")));
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+pub fn filter_games<'a>(all: &'a [GameGroup], query: &str) -> Vec<&'a GameGroup> {
+    search_games(all, query).into_iter().map(|(g, _)| g).collect()
 }
 
 pub fn all_bundled_count() -> usize {
@@ -347,12 +460,13 @@ pub fn all_bundled_count() -> usize {
 
 fn show_games(app: &AppWindow, query: &str) {
     let all = games();
-    let rows: Vec<PresetGameRow> = filter_games(&all, query)
+    let rows: Vec<PresetGameRow> = search_games(&all, query)
         .into_iter()
-        .map(|g| PresetGameRow {
+        .map(|(g, hint)| PresetGameRow {
             tag: g.tag.as_str().into(),
             name: g.name.as_str().into(),
             versions: g.presets.len() as i32,
+            match_hint: hint.into(),
         })
         .collect();
     app.global::<PresetFlagsPrefs>().set_games(ModelRc::from(Rc::new(VecModel::from(rows))));
@@ -363,27 +477,32 @@ fn show_variants(app: &AppWindow, tag: &str) {
     let Some(group) = all.into_iter().find(|g| g.tag == tag) else {
         return;
     };
+    let p = app.global::<PresetFlagsPrefs>();
+    let q = p.get_query().trim().to_ascii_lowercase();
     let variants: Vec<PresetVariantRow> = group
         .presets
         .iter()
-        .map(|p| {
-            let flag_count = raw_preset_json(&p.preset_id)
-                .and_then(|json| sanitize_preset(json).ok())
-                .map_or(0, |f| f.len() as i32);
+        .map(|entry| {
+            let flags = bundled_flags_cached(&entry.preset_id);
+            let hint = if q.is_empty() {
+                String::new()
+            } else {
+                match_flag_list(flags, &q).unwrap_or_default()
+            };
             PresetVariantRow {
-                preset_id: p.preset_id.as_str().into(),
-                label: p.label.as_str().into(),
-                flag_count,
+                preset_id: entry.preset_id.as_str().into(),
+                label: entry.label.as_str().into(),
+                flag_count: flags.len() as i32,
+                match_hint: hint.into(),
             }
         })
         .collect();
-    let p = app.global::<PresetFlagsPrefs>();
     p.set_selected_tag(group.tag.into());
     p.set_selected_name(group.name.into());
     p.set_variants(ModelRc::from(Rc::new(VecModel::from(variants))));
 }
 
-fn my_row(u: &UserPreset) -> MyPresetRow {
+fn my_row(u: &UserPreset, match_hint: String) -> MyPresetRow {
     MyPresetRow {
         id: u.id.as_str().into(),
         name: u.name.as_str().into(),
@@ -393,6 +512,8 @@ fn my_row(u: &UserPreset) -> MyPresetRow {
         flag_count: u.flags.len() as i32,
         on_count: u.active_flags().len() as i32,
         auto_run: u.auto_run,
+        hidden: u.hidden,
+        match_hint: match_hint.into(),
     }
 }
 
@@ -400,19 +521,35 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(v)))
 }
 
-/// Refills My Presets, the open game's presets and the Auto-run strip from user-presets.json.
+/// Refills My Presets, the open game's presets and the Auto-execute strip from user-presets.json.
 pub fn refresh_my_presets(app: &AppWindow) {
     let p = app.global::<PresetFlagsPrefs>();
     let list = load_user_presets(&user_presets_path());
     let tag = p.get_selected_tag().to_string();
-    let (global, games): (Vec<&UserPreset>, Vec<&UserPreset>) = list.iter().partition(|u| crate::auto_presets::is_global(u));
-    p.set_my_auto(model(list.iter().filter(|u| u.auto_run).map(my_row).collect()));
-    p.set_my_global(model(global.iter().map(|u| my_row(u)).collect()));
-    p.set_my_games(model(games.iter().map(|u| my_row(u)).collect()));
+    let query = p.get_query().to_string();
+
+    let (hidden_list, visible): (Vec<&UserPreset>, Vec<&UserPreset>) = list.iter().partition(|u| u.hidden);
+    p.set_hidden_count(hidden_list.len() as i32);
+
+    let (global, games): (Vec<&UserPreset>, Vec<&UserPreset>) =
+        visible.iter().copied().partition(|u| crate::auto_presets::is_global(u));
+    let filter_rows = |items: &[&UserPreset]| -> Vec<MyPresetRow> {
+        items
+            .iter()
+            .filter_map(|u| match_user_preset(u, &query).map(|hint| my_row(u, hint)))
+            .collect()
+    };
+
+    let auto_visible: Vec<&UserPreset> = visible.iter().copied().filter(|u| u.auto_run).collect();
+    p.set_my_auto(model(filter_rows(&auto_visible)));
+    p.set_my_global(model(filter_rows(&global)));
+    p.set_my_games(model(filter_rows(&games)));
+    p.set_my_hidden(model(filter_rows(&hidden_list)));
     p.set_my_game(model(
-        list.iter()
+        visible
+            .iter()
             .filter(|u| !tag.is_empty() && (u.scope.eq_ignore_ascii_case(&tag) || (tag == "allgame" && crate::auto_presets::is_global(u))))
-            .map(my_row)
+            .map(|u| my_row(u, match_user_preset(u, &query).unwrap_or_default()))
             .collect(),
     ));
     let chip = |u: &&UserPreset| ActiveChip {
@@ -424,8 +561,14 @@ pub fn refresh_my_presets(app: &AppWindow) {
     p.set_active_global(model(global.iter().filter(|u| u.auto_run).map(chip).collect()));
     p.set_active_game(model(games.iter().filter(|u| u.auto_run).map(chip).collect()));
     p.set_user_presets(model(
-        list.iter()
-            .map(|u| PresetVariantRow { preset_id: u.id.as_str().into(), label: u.name.as_str().into(), flag_count: u.flags.len() as i32 })
+        visible
+            .iter()
+            .map(|u| PresetVariantRow {
+                preset_id: u.id.as_str().into(),
+                label: u.name.as_str().into(),
+                flag_count: u.flags.len() as i32,
+                match_hint: String::new().into(),
+            })
             .collect(),
     ));
 }
@@ -444,6 +587,7 @@ pub fn refresh_user_and_ffm_presets(app: &AppWindow, store: &Settings) {
                 preset_id: fp.id.into(),
                 label: fp.name.into(),
                 flag_count: fp.flags.len() as i32,
+                match_hint: String::new().into(),
             })
             .collect()
     } else {
@@ -476,6 +620,7 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
         if let Some(app) = weak.upgrade() {
             let q = app.global::<PresetFlagsPrefs>().get_query().to_string();
             show_games(&app, &q);
+            refresh_my_presets(&app);
         }
     });
 
@@ -513,6 +658,9 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
                 p.set_status(format!("Loaded {count} flags from {preset_id} into Flag Editor.").into());
                 p.set_status_error(false);
                 log::line(LOG_CAT, &format!("Loaded {count} flags from preset '{preset_id}'"));
+                if !cfg!(test) {
+                    let _ = crate::ffm_bridge::maybe_prompt_conflict(&app, &store_c, "Flag Presets");
+                }
             }
             None => {
                 p.set_status("Preset is not a valid flag list".into());
@@ -529,11 +677,72 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
         match delete_user_preset(&user_presets_path(), &preset_id) {
             Ok(_) => {
                 refresh_user_and_ffm_presets(&app, &store_d);
+                flag_editor::refresh_count(&app, &store_d);
                 p.set_status(format!("Deleted user preset '{preset_id}'.").into());
                 p.set_status_error(false);
             }
             Err(e) => {
                 p.set_status(e.into());
+                p.set_status_error(true);
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let store_h = store.clone();
+    p.on_hide_user_preset(move |preset_id, hidden| {
+        let Some(app) = weak.upgrade() else { return };
+        let p = app.global::<PresetFlagsPrefs>();
+        match set_preset_hidden(&user_presets_path(), &preset_id, hidden) {
+            Ok(list) => {
+                let name = list
+                    .iter()
+                    .find(|u| u.id.eq_ignore_ascii_case(&preset_id))
+                    .map_or_else(|| preset_id.to_string(), |u| u.name.clone());
+                refresh_user_and_ffm_presets(&app, &store_h);
+                flag_editor::refresh_count(&app, &store_h);
+                p.set_status(
+                    if hidden {
+                        format!("Removed '{name}' from My presets (config preserved — use Show hidden to restore).")
+                    } else {
+                        format!("Restored '{name}' to My presets.")
+                    }
+                    .into(),
+                );
+                p.set_status_error(false);
+                log::line(
+                    LOG_CAT,
+                    &format!("{} user preset '{}'", if hidden { "Hidden" } else { "Restored" }, name),
+                );
+            }
+            Err(e) => {
+                p.set_status(e.into());
+                p.set_status_error(true);
+            }
+        }
+    });
+
+    let weak = app.as_weak();
+    let store_ed = store.clone();
+    p.on_load_preset_to_editor(move |preset_id| {
+        let Some(app) = weak.upgrade() else { return };
+        let p = app.global::<PresetFlagsPrefs>();
+        match resolve_preset_flags(&preset_id) {
+            Some(flags) => {
+                let count = flags.len();
+                flag_editor::apply_preset_flags(&app, &store_ed, &flags);
+                store_ed.set("lastGamePresetTag", Value::from(preset_id.as_str()));
+                p.set_last_applied(preset_id.clone());
+                p.set_status(format!("Loaded {count} flags into FastFlag Editor.").into());
+                p.set_status_error(false);
+                app.set_current_page(15);
+                log::line(LOG_CAT, &format!("Loaded {count} flags from '{preset_id}' into FastFlag Editor"));
+                if !cfg!(test) {
+                    let _ = crate::ffm_bridge::maybe_prompt_conflict(&app, &store_ed, "FastFlag Editor");
+                }
+            }
+            None => {
+                p.set_status("Preset is not a valid flag list".into());
                 p.set_status_error(true);
             }
         }
@@ -643,9 +852,13 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
     });
 
     let weak = app.as_weak();
+    let store_oe = store.clone();
     p.on_open_in_editor(move || {
         if let Some(app) = weak.upgrade() {
             app.set_current_page(15);
+            if !cfg!(test) {
+                let _ = crate::ffm_bridge::maybe_prompt_conflict(&app, &store_oe, "FastFlag Editor");
+            }
         }
     });
 }
@@ -738,5 +951,86 @@ mod tests {
         let after_del = delete_user_preset(&path, "my-custom").expect("delete should succeed");
         assert!(after_del.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_preset_hidden_preserves_config_and_disables_autorun() {
+        let dir = std::env::temp_dir().join(format!("muttstrap-hidden-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user-presets.json");
+
+        // Legacy JSON without `hidden` field must deserialize with `hidden == false`.
+        let legacy = r##"[{
+            "id": "legacy-1",
+            "name": "Legacy",
+            "color": "#00d4aa",
+            "source": "user",
+            "createdAt": 100,
+            "flags": [["FFlagDebugSkyGray", "True"]],
+            "scope": "global",
+            "placeIds": "",
+            "autoRun": true,
+            "disabled": []
+        }]"##;
+        std::fs::write(&path, legacy).unwrap();
+        let loaded = load_user_presets(&path);
+        assert_eq!(loaded.len(), 1);
+        assert!(!loaded[0].hidden);
+        assert!(loaded[0].auto_run);
+
+        // Hiding sets hidden=true, forces auto_run=false, and preserves flags/metadata.
+        let hidden_list = set_preset_hidden(&path, "legacy-1", true).unwrap();
+        assert_eq!(hidden_list.len(), 1);
+        assert!(hidden_list[0].hidden);
+        assert!(!hidden_list[0].auto_run);
+        assert_eq!(hidden_list[0].flags, vec![("FFlagDebugSkyGray".into(), "True".into())]);
+        assert!(crate::auto_presets::flags_for(&hidden_list, None, &[]).is_empty());
+
+        // Restoring flips hidden=false without losing config.
+        let restored = set_preset_hidden(&path, "legacy-1", false).unwrap();
+        assert!(!restored[0].hidden);
+        assert_eq!(restored[0].flags, vec![("FFlagDebugSkyGray".into(), "True".into())]);
+
+        assert!(set_preset_hidden(&path, "does-not-exist", true).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flag_name_search_matches_bundled_and_user_presets_with_hints() {
+        let all = games();
+        let sky = search_games(&all, "SkyGray");
+        assert!(
+            sky.iter().any(|(g, hint)| g.tag == "bedwars" && hint.contains("SkyGray")),
+            "expected BedWars to match SkyGray with hint, got: {:?}",
+            sky.iter().map(|(g, h)| (&g.tag, h)).collect::<Vec<_>>()
+        );
+
+        let hum = search_games(&all, "Humanoid");
+        assert!(
+            hum.iter().any(|(g, hint)| g.tag == "massacre" && hint.contains("Humanoid")),
+            "expected Massacre to match Humanoid with hint"
+        );
+
+        let preset = UserPreset {
+            id: "u1".into(),
+            name: "PvP Pack".into(),
+            scope: "jailbreak".into(),
+            place_ids: "606849621, 12345".into(),
+            flags: vec![
+                ("FFlagDebugSkyGray".into(), "True".into()),
+                ("DFFlagNetworkHumanoidStatePropertyReplication3".into(), "True".into()),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(match_user_preset(&preset, "SkyGray"), Some("Matches FFlagDebugSkyGray".into()));
+        assert_eq!(
+            match_user_preset(&preset, "Human"),
+            Some("Matches DFFlagNetworkHumanoidStatePropertyReplication3".into())
+        );
+        assert_eq!(match_user_preset(&preset, "606849621"), Some("Place ID 606849621".into()));
+        assert_eq!(match_user_preset(&preset, "JailBreak"), Some("Game: JailBreak".into()));
+        assert_eq!(match_user_preset(&preset, "PvP"), Some(String::new()));
+        assert_eq!(match_user_preset(&preset, "NonExistentFlagXYZ"), None);
     }
 }

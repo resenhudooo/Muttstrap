@@ -31,6 +31,7 @@ const ENTRIES: &[SearchEntry] = &[
     SearchEntry { page: 13, label: "Settings", keywords: &["channel", "live", "protocol", "lower fps", "background fps"], is_page: true },
     SearchEntry { page: 14, label: "About", keywords: &["credits", "licenses", "slint", "bloxstrap", "exploitstrap"], is_page: true },
     SearchEntry { page: 15, label: "FastFlag Editor", keywords: &["known flags", "conflicts", "json"], is_page: true },
+    SearchEntry { page: 16, label: "System Advisor", keywords: &["hardware", "scan", "recommend", "cpu", "gpu", "ram", "fps", "diagnostic", "fix all"], is_page: true },
 
     // Major v1.0 feature entries (searchable by exact feature name)
     SearchEntry { page: 0, label: "Accounts", keywords: &["multi account", "cookie", "dpapi", "cross-device login", "bulk launch"], is_page: false },
@@ -155,6 +156,7 @@ mod tests {
             ("Server Browser", 0),
             ("Datacenter", 0),
             ("Optimizer", 10),
+            ("System Advisor", 16),
             ("Ping Shield", 10),
             ("Macro", 9),
             ("Discord RPC", 4),

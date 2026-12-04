@@ -1,9 +1,11 @@
 //! Bootstrapper Splash / Launch Progress Window runner for headless (`roblox://`, `--save-and-launch`)
-//! launches on Windows 11. Applies DWM Mica/Acrylic and streams live byte/package progress.
+//! launches on Windows 10 / 11. Applies Win11 DWM Mica/Acrylic (falls back cleanly on Win10) and
+//! streams live byte/package progress.
 use crate::install::InstallProgress;
 use crate::roblox::{self, LaunchOptions};
 use crate::settings::Settings;
 use crate::win::dwm::{self, Backdrop};
+use crate::window_tiler::Rect;
 use crate::{appearance, tray, win, SplashWindow};
 use slint::ComponentHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,14 +17,74 @@ use std::time::{Duration, Instant};
 const PROGRESS_MIN_GAP: Duration = Duration::from_millis(33);
 /// Wait before the DWM corner / backdrop calls (the native splash window appears on the first event-loop turn).
 const DWM_DELAY: Duration = Duration::from_millis(60);
+/// Default logical dimensions of `AppWindow` (`ui/app.slint`) used when `window.size()` is zero or unsettled pre-layout.
+const DEFAULT_APP_LOGICAL_SIZE: (f32, f32) = (1280.0, 800.0);
+const DEFAULT_SPLASH_LOGICAL_SIZE: (f32, f32) = (440.0, 220.0);
+const RECENTER_SETTLE_DELAY: Duration = Duration::from_millis(25);
 
-/// Puts a just-shown window in the middle of the primary monitor's work area (above the taskbar).
-pub fn center_on_primary(window: &slint::Window) {
-    let area = win::tiler_win::primary_work_area();
+/// Resolves physical window dimensions from `window.size()`, falling back to scaled
+/// `fallback_logical` when Slint reports zero or unsettled pre-layout dimensions.
+pub fn effective_window_physical_size(
+    reported_w: u32,
+    reported_h: u32,
+    scale_factor: f32,
+    fallback_logical: (f32, f32),
+) -> (i32, i32) {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    if reported_w >= 200 && reported_h >= 120 {
+        (reported_w as i32, reported_h as i32)
+    } else {
+        (
+            (fallback_logical.0 * scale).round() as i32,
+            (fallback_logical.1 * scale).round() as i32,
+        )
+    }
+}
+
+/// Computes the centered physical top-left `(x, y)` inside `area`, clamped so oversized windows
+/// never push their title bar off-screen above/left of the work area.
+pub fn center_rect_in_work_area(area: Rect, win_w: i32, win_h: i32) -> (i32, i32) {
+    let w = win_w.max(0);
+    let h = win_h.max(0);
+    let raw_x = area.x + (area.w - w) / 2;
+    let raw_y = area.y + (area.h - h) / 2;
+    let max_x = area.x + (area.w - w).max(0);
+    let max_y = area.y + (area.h - h).max(0);
+    (raw_x.clamp(area.x, max_x), raw_y.clamp(area.y, max_y))
+}
+
+fn center_on_primary_with_fallback(window: &slint::Window, fallback_logical: (f32, f32)) {
+    let area = win::tiler_win::primary_monitor_work_area();
     let size = window.size();
-    let x = area.x + (area.w - size.width as i32) / 2;
-    let y = area.y + (area.h - size.height as i32) / 2;
-    window.set_position(slint::PhysicalPosition::new(x.max(area.x), y.max(area.y)));
+    let (win_w, win_h) = effective_window_physical_size(
+        size.width,
+        size.height,
+        window.scale_factor(),
+        fallback_logical,
+    );
+    let (x, y) = center_rect_in_work_area(area, win_w, win_h);
+    window.set_position(slint::PhysicalPosition::new(x, y));
+}
+
+/// Puts a just-shown window in the middle of the primary monitor's physical work area (above the taskbar).
+pub fn center_on_primary(window: &slint::Window) {
+    center_on_primary_with_fallback(window, DEFAULT_APP_LOGICAL_SIZE);
+}
+
+/// Centers `AppWindow` immediately and schedules a 25 ms single-shot recenter once HWND + DPI settle.
+pub fn schedule_center_on_primary(weak: slint::Weak<crate::AppWindow>) {
+    if let Some(app) = weak.upgrade() {
+        center_on_primary(app.window());
+    }
+    slint::Timer::single_shot(RECENTER_SETTLE_DELAY, move || {
+        if let Some(app) = weak.upgrade() {
+            center_on_primary(app.window());
+        }
+    });
 }
 
 /// Supported splash theme styles exposed on Appearance settings ("Custom" uses the user's colours).
@@ -153,7 +215,7 @@ pub fn wants_no_splash(args: &[String]) -> bool {
 /// A launch job run under the splash: gets the Cancel flag and a progress sink, returns the done text.
 type SplashJob = Box<dyn FnOnce(&AtomicBool, &dyn Fn(&InstallProgress)) -> Result<&'static str, String> + Send>;
 
-/// Shows the frameless Windows 11 SplashWindow while running the Roblox launch pipeline on a worker
+/// Shows the frameless Windows 10 / 11 SplashWindow while running the Roblox launch pipeline on a worker
 /// thread, updating progress/status live and supporting cancellation. Returns process exit code.
 pub fn run_headless_with_splash(
     store: &Arc<Settings>,
@@ -241,7 +303,13 @@ fn run_with_splash(store: &Arc<Settings>, subtitle: String, can_cancel: bool, jo
     let theme_name = store.get_str("themePreset", "Default");
     let _ = appearance::palette_by_name(&theme_name);
     let _ = splash.show();
-    center_on_primary(splash.window());
+    center_on_primary_with_fallback(splash.window(), DEFAULT_SPLASH_LOGICAL_SIZE);
+    let splash_center_weak = splash.as_weak();
+    slint::Timer::single_shot(RECENTER_SETTLE_DELAY, move || {
+        if let Some(w) = splash_center_weak.upgrade() {
+            center_on_primary_with_fallback(w.window(), DEFAULT_SPLASH_LOGICAL_SIZE);
+        }
+    });
     // the native window only exists once the event loop runs, so the DWM calls wait a moment
     // (made right after show() they found no window: square corners, no backdrop)
     let round = !(style == "Custom" && store.get_bool(SQUARE_KEY, false));
@@ -361,5 +429,49 @@ mod tests {
         assert_eq!(normalize_hex("nope", DEFAULT_TEXT), DEFAULT_TEXT);
         assert!(is_dark("Custom", "#101010") && !is_dark("Custom", "#fafafa") && !is_dark("Fluent Light", ""));
         assert!(import_icon(std::path::Path::new("icon.gif")).unwrap_err().contains("PNG or JPG"));
+    }
+
+    #[test]
+    fn center_rect_math_keeps_window_centered_within_work_area() {
+        // 100% DPI (1920x1040 work area): zero pre-layout size falls back to 1280x800
+        let (w100, h100) = effective_window_physical_size(0, 0, 1.0, DEFAULT_APP_LOGICAL_SIZE);
+        assert_eq!((w100, h100), (1280, 800));
+        assert_eq!(
+            center_rect_in_work_area(Rect { x: 0, y: 0, w: 1920, h: 1040 }, w100, h100),
+            (320, 120)
+        );
+
+        // 125% DPI (1920x1040 work area): unsettled (1, 1) pre-layout size falls back to 1600x1000
+        let (w125, h125) = effective_window_physical_size(1, 1, 1.25, DEFAULT_APP_LOGICAL_SIZE);
+        assert_eq!((w125, h125), (1600, 1000));
+        assert_eq!(
+            center_rect_in_work_area(Rect { x: 0, y: 0, w: 1920, h: 1040 }, w125, h125),
+            (160, 20)
+        );
+
+        // 150% DPI: fallback is 1920x1200; centered on 2560x1392, clamped on 1920x1040
+        let (w150, h150) = effective_window_physical_size(0, 0, 1.5, DEFAULT_APP_LOGICAL_SIZE);
+        assert_eq!((w150, h150), (1920, 1200));
+        assert_eq!(
+            center_rect_in_work_area(Rect { x: 0, y: 0, w: 2560, h: 1392 }, w150, h150),
+            (320, 96)
+        );
+        assert_eq!(
+            center_rect_in_work_area(Rect { x: 0, y: 0, w: 1920, h: 1040 }, w150, h150),
+            (0, 0)
+        );
+
+        // Settled window sizes (including 440x220 SplashWindow) are preserved verbatim
+        assert_eq!(
+            effective_window_physical_size(440, 220, 1.0, DEFAULT_APP_LOGICAL_SIZE),
+            (440, 220)
+        );
+
+        // Negative-origin multi-monitor work area stays centered & strictly inside work bounds
+        let neg_area = Rect { x: -1920, y: -120, w: 1920, h: 1040 };
+        let (nx, ny) = center_rect_in_work_area(neg_area, w100, h100);
+        assert_eq!((nx, ny), (-1600, 0));
+        assert!(nx >= neg_area.x && nx + w100 <= neg_area.x + neg_area.w);
+        assert!(ny >= neg_area.y && ny + h100 <= neg_area.y + neg_area.h);
     }
 }

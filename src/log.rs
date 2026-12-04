@@ -30,9 +30,20 @@ static UTC_RING: Mutex<VecDeque<(i64, String)>> = Mutex::new(VecDeque::new());
 /// Bumped on every change, so the Console rebuilds its list only when something happened.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 static FULL_LOG: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static THREAD_LOG_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub fn thread_log_count() -> usize {
+    THREAD_LOG_COUNT.with(std::cell::Cell::get)
+}
 
 /// Logs one line from any thread. Sensitive paths, usernames (>= 3 chars), tickets, and cookies are scrubbed.
 pub fn line(category: &str, message: &str) {
+    #[cfg(test)]
+    THREAD_LOG_COUNT.with(|c| c.set(c.get() + 1));
     let scrubbed = scrubber::scrub(message);
     let (h, m, s) = win::local_hms();
     let text = format_line(h, m, s, category, &scrubbed);

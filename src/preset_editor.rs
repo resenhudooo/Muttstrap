@@ -1,4 +1,4 @@
-//! Flag Presets editor: create / edit your own presets (name, colour, which game, Auto-run), edit their
+//! Flag Presets editor: create / edit your own presets (name, colour, which game, Auto-execute), edit their
 //! flags one by one (on/off, value, delete), paste JSON, import, export.
 //!
 //! The merge helpers here (analyse: new / identical / conflicts, then apply per pick) are used by the
@@ -101,12 +101,13 @@ pub fn scope_label(scope: &str) -> String {
 }
 
 fn scope_from_label(label: &str) -> String {
-    if label == GLOBAL_LABEL {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed == GLOBAL_LABEL {
         return SCOPE_GLOBAL.into();
     }
     presets::games()
         .into_iter()
-        .find(|g| g.name == label)
+        .find(|g| g.name == trimmed)
         .map_or_else(|| SCOPE_CUSTOM.into(), |g| g.tag)
 }
 
@@ -140,6 +141,18 @@ struct EditorState {
 
 type Shared = Rc<RefCell<EditorState>>;
 
+thread_local! {
+    static ACTIVE_EDITOR: RefCell<Option<Shared>> = const { RefCell::new(None) };
+}
+
+/// Clears all flags and disabled entries from a draft preset; returns how many flags were removed.
+pub fn clear_draft_flags(preset: &mut UserPreset) -> usize {
+    let count = preset.flags.len();
+    preset.flags.clear();
+    preset.disabled.clear();
+    count
+}
+
 fn set_msg(app: &AppWindow, text: &str, error: bool) {
     let p = app.global::<PresetFlagsPrefs>();
     p.set_edit_msg(text.into());
@@ -166,7 +179,7 @@ fn show_rows(app: &AppWindow, d: &UserPreset) {
     p.set_edit_on(d.active_flags().len() as i32);
 }
 
-/// Reads the name / colour / game / Auto-run fields from the UI into the draft.
+/// Reads the name / colour / game / Auto-execute fields from the UI into the draft.
 fn pull_meta(app: &AppWindow, d: &mut UserPreset) {
     let p = app.global::<PresetFlagsPrefs>();
     d.name = p.get_edit_name().trim().to_owned();
@@ -174,6 +187,78 @@ fn pull_meta(app: &AppWindow, d: &mut UserPreset) {
     d.scope = scope_from_label(&p.get_edit_scope());
     d.place_ids = p.get_edit_place_ids().trim().to_owned();
     d.auto_run = p.get_edit_auto_run();
+}
+
+fn save_current_draft_to(app: &AppWindow, st: &Shared, store: &Settings, path: &std::path::Path) -> bool {
+    let mut s = st.borrow_mut();
+    let Some(d) = s.draft.as_mut() else { return true };
+    pull_meta(app, d);
+    if d.name.is_empty() {
+        set_msg(app, "Give the preset a name first.", true);
+        return false;
+    }
+    if d.scope == SCOPE_CUSTOM && auto_presets::parse_place_ids(&d.place_ids).is_empty() {
+        set_msg(
+            app,
+            "\"Other game\" needs at least one Place ID (the number in the game's Roblox link).",
+            true,
+        );
+        return false;
+    }
+    if d.id.is_empty() {
+        d.id = new_id(&d.name);
+    }
+    match presets::save_user_preset(path, d.clone()) {
+        Ok(list) => {
+            if let Some(saved) = list.into_iter().find(|p| p.id.eq_ignore_ascii_case(&d.id)) {
+                *d = saved;
+            }
+            let p = app.global::<PresetFlagsPrefs>();
+            p.set_edit_id(d.id.as_str().into());
+            p.set_edit_is_new(false);
+            p.set_edit_dirty(false);
+            p.set_edit_confirm_clear(false);
+            show_rows(app, d);
+            let note = if d.auto_run {
+                " Auto-execute is ON: it applies on your next launch."
+            } else {
+                ""
+            };
+            set_msg(app, &format!("Saved '{}'.{note}", d.name), false);
+            drop(s);
+            presets::refresh_user_and_ffm_presets(app, store);
+            flag_editor::refresh_count(app, store);
+            if !cfg!(test) {
+                let _ = crate::ffm_bridge::maybe_prompt_conflict(app, store, "Flag Presets");
+            }
+            true
+        }
+        Err(e) => {
+            set_msg(app, &e, true);
+            false
+        }
+    }
+}
+
+fn save_current_draft(app: &AppWindow, st: &Shared, store: &Settings) -> bool {
+    save_current_draft_to(app, st, store, &presets::user_presets_path())
+}
+
+pub fn save_active_draft_if_dirty_to(app: &AppWindow, store: &Settings, path: &std::path::Path) -> bool {
+    let p = app.global::<PresetFlagsPrefs>();
+    if p.get_edit_id().is_empty() || !p.get_edit_dirty() {
+        return true;
+    }
+    let st = ACTIVE_EDITOR.with(|slot| slot.borrow().clone());
+    match st {
+        Some(st) => save_current_draft_to(app, &st, store, path),
+        None => true,
+    }
+}
+
+/// Saves the open Preset Editor draft if it has unsaved changes; clears `edit-dirty` on success.
+pub fn save_active_draft_if_dirty(app: &AppWindow, store: &Settings) -> bool {
+    save_active_draft_if_dirty_to(app, store, &presets::user_presets_path())
 }
 
 fn open_editor(app: &AppWindow, st: &Shared, preset: UserPreset, is_new: bool) {
@@ -190,6 +275,7 @@ fn open_editor(app: &AppWindow, st: &Shared, preset: UserPreset, is_new: bool) {
     p.set_edit_new_name("".into());
     p.set_edit_new_value("".into());
     p.set_edit_panel("".into());
+    p.set_edit_confirm_clear(false);
     p.set_edit_dirty(is_new);
     set_msg(app, "", false);
     show_rows(app, &preset);
@@ -244,6 +330,7 @@ fn add_imported(d: &mut UserPreset, imported: &crate::flag_import::Imported, ver
 
 pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
     let st: Shared = Rc::default();
+    ACTIVE_EDITOR.with(|slot| *slot.borrow_mut() = Some(st.clone()));
     let p = app.global::<PresetFlagsPrefs>();
     p.set_scope_options(ModelRc::from(Rc::new(VecModel::from(scope_options()))));
     // Dev aid: MUTTSTRAP_DEV_PRESET_TAB=0|1|2 opens that Flag Presets tab (2 = Imported, scanned now) for snapshots.
@@ -329,7 +416,10 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
         let (weak, st) = (app.as_weak(), st.clone());
         p.on_close_editor(move || {
             if let Some(app) = weak.upgrade() {
-                app.global::<PresetFlagsPrefs>().set_edit_id("".into());
+                let p = app.global::<PresetFlagsPrefs>();
+                p.set_edit_id("".into());
+                p.set_edit_dirty(false);
+                p.set_edit_confirm_clear(false);
                 st.borrow_mut().draft = None;
             }
         });
@@ -338,38 +428,7 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
         let (weak, st, store) = (app.as_weak(), st.clone(), store.clone());
         p.on_save_editor(move || {
             let Some(app) = weak.upgrade() else { return };
-            let mut s = st.borrow_mut();
-            let Some(d) = s.draft.as_mut() else { return };
-            pull_meta(&app, d);
-            if d.name.is_empty() {
-                set_msg(&app, "Give the preset a name first.", true);
-                return;
-            }
-            if d.scope == SCOPE_CUSTOM && auto_presets::parse_place_ids(&d.place_ids).is_empty() {
-                set_msg(&app, "\"Other game\" needs at least one Place ID (the number in the game's Roblox link).", true);
-                return;
-            }
-            if d.id.is_empty() {
-                d.id = new_id(&d.name);
-            }
-            match presets::save_user_preset(&presets::user_presets_path(), d.clone()) {
-                Ok(list) => {
-                    if let Some(saved) = list.into_iter().find(|p| p.id == d.id) {
-                        *d = saved;
-                    }
-                    let p = app.global::<PresetFlagsPrefs>();
-                    p.set_edit_id(d.id.as_str().into());
-                    p.set_edit_is_new(false);
-                    p.set_edit_dirty(false);
-                    show_rows(&app, d);
-                    let note = if d.auto_run { " Auto-run is ON: it applies on your next launch." } else { "" };
-                    set_msg(&app, &format!("Saved '{}'.{note}", d.name), false);
-                    drop(s);
-                    presets::refresh_user_and_ffm_presets(&app, &store);
-                    flag_editor::refresh_count(&app, &store);
-                }
-                Err(e) => set_msg(&app, &e, true),
-            }
+            let _ = save_current_draft(&app, &st, &store);
         });
     }
     {
@@ -386,6 +445,8 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
             st.borrow_mut().draft = None;
             let p = app.global::<PresetFlagsPrefs>();
             p.set_edit_id("".into());
+            p.set_edit_dirty(false);
+            p.set_edit_confirm_clear(false);
             p.set_status("Preset deleted.".into());
             p.set_status_error(false);
             presets::refresh_user_and_ffm_presets(&app, &store);
@@ -461,7 +522,7 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
             let p = app.global::<PresetFlagsPrefs>();
             match presets::save_user_preset(&presets::user_presets_path(), preset) {
                 Ok(_) => {
-                    p.set_status(format!("'{}' is now a preset with Auto-run ON. It applies on your next launch.", set.label).into());
+                    p.set_status(format!("'{}' is now a preset with Auto-execute ON. It applies on your next launch.", set.label).into());
                     p.set_status_error(false);
                     p.set_list_tab(0);
                 }
@@ -472,6 +533,9 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
             }
             presets::refresh_user_and_ffm_presets(&app, &store);
             flag_editor::refresh_count(&app, &store);
+            if !cfg!(test) {
+                let _ = crate::ffm_bridge::maybe_prompt_conflict(&app, &store, "Flag Presets");
+            }
         });
     }
     {
@@ -483,11 +547,21 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
                 return;
             };
             preset.auto_run = on;
+            if on {
+                preset.hidden = false;
+            }
             let name = preset.name.clone();
             let p = app.global::<PresetFlagsPrefs>();
             match presets::save_user_preset(&path, preset) {
                 Ok(_) => {
-                    p.set_status(if on { format!("Auto-run ON for '{name}'. It applies on your next launch.") } else { format!("Auto-run OFF for '{name}'.") }.into());
+                    p.set_status(
+                        if on {
+                            format!("Auto-execute ON for '{name}'. It applies on your next launch.")
+                        } else {
+                            format!("Auto-execute OFF for '{name}'.")
+                        }
+                        .into(),
+                    );
                     p.set_status_error(false);
                 }
                 Err(e) => {
@@ -497,6 +571,9 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
             }
             presets::refresh_user_and_ffm_presets(&app, &store);
             flag_editor::refresh_count(&app, &store);
+            if on && !cfg!(test) {
+                let _ = crate::ffm_bridge::maybe_prompt_conflict(&app, &store, "Flag Presets");
+            }
         });
     }
     {
@@ -570,6 +647,17 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
                 flag_editor::delete(&mut d.flags, &name);
                 d.disabled.retain(|x| !x.eq_ignore_ascii_case(&name));
                 Ok(format!("Removed {name}."))
+            });
+        });
+    }
+    {
+        let (weak, st) = (app.as_weak(), st.clone());
+        p.on_edit_clear_all(move || {
+            let Some(app) = weak.upgrade() else { return };
+            app.global::<PresetFlagsPrefs>().set_edit_confirm_clear(false);
+            edit(&app, &st, |d| {
+                let count = clear_draft_flags(d);
+                Ok(format!("Cleared {count} flags from draft. Press Save to keep changes."))
             });
         });
     }
@@ -665,6 +753,57 @@ mod tests {
         assert_eq!(scope_label("global"), GLOBAL_LABEL);
         assert_eq!(scope_label("custom"), CUSTOM_LABEL);
         assert_eq!(scope_from_label(GLOBAL_LABEL), "global");
+        assert_eq!(scope_from_label(""), "global");
         assert_eq!(color_hex(slint::Color::from_rgb_u8(0, 212, 170)), "#00d4aa");
+    }
+
+    #[test]
+    fn clear_draft_flags_and_save_active_draft_if_dirty_clears_unsaved() {
+        let mut p = UserPreset {
+            id: "draft-1".into(),
+            name: "Draft".into(),
+            flags: l(&[("FFlagA", "True"), ("DFIntB", "2")]),
+            disabled: vec!["FFlagA".into()],
+            ..Default::default()
+        };
+        assert_eq!(clear_draft_flags(&mut p), 2);
+        assert!(p.flags.is_empty());
+        assert!(p.disabled.is_empty());
+
+        let dir = std::env::temp_dir().join(format!("muttstrap-pe-dirty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let presets_path = dir.join("user-presets.json");
+
+        i_slint_backend_testing::init_no_event_loop();
+        let app = AppWindow::new().unwrap();
+        let store = std::sync::Arc::new(Settings::open(dir.join("settings.json")));
+        assert!(save_active_draft_if_dirty_to(&app, &store, &presets_path), "clean/closed editor returns true");
+
+        wire(&app, &store);
+        let prefs = app.global::<PresetFlagsPrefs>();
+        prefs.invoke_new_preset("global".into());
+        assert!(prefs.get_edit_dirty());
+        prefs.set_edit_name("AutoExec Test".into());
+        prefs.set_edit_auto_run(true);
+        prefs.invoke_edit_meta_changed();
+        assert!(prefs.get_edit_dirty());
+
+        assert!(save_active_draft_if_dirty_to(&app, &store, &presets_path));
+        assert!(!prefs.get_edit_dirty(), "save_active_draft_if_dirty must clear UNSAVED");
+        let saved = presets::load_user_presets(&presets_path);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].auto_run);
+
+        // Toggling only Auto-execute marks dirty again and subsequent dirty save clears it.
+        prefs.set_edit_auto_run(false);
+        prefs.invoke_edit_meta_changed();
+        assert!(prefs.get_edit_dirty());
+        assert!(save_active_draft_if_dirty_to(&app, &store, &presets_path));
+        assert!(!prefs.get_edit_dirty());
+        let saved2 = presets::load_user_presets(&presets_path);
+        assert!(!saved2[0].auto_run);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

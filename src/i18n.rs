@@ -202,6 +202,7 @@ pub fn localized_page_label(code: &str, page: usize) -> &'static str {
         13 => "nav_settings",
         14 => "nav_about",
         15 => "nav_fastflag_editor",
+        16 => "nav_advisor",
         _ => return "",
     };
     t(code, key)
@@ -229,6 +230,7 @@ pub fn apply_locale(app: &AppWindow, code: &str) {
     tr.set_nav_fastflag_settings(g("nav_fastflag_settings"));
     tr.set_nav_macro(g("nav_macro"));
     tr.set_nav_optimizer(g("nav_optimizer"));
+    tr.set_nav_advisor(g("nav_advisor"));
     tr.set_nav_console(g("nav_console"));
     tr.set_nav_appearance(g("nav_appearance"));
     tr.set_nav_settings(g("nav_settings"));

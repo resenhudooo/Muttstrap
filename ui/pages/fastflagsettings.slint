@@ -135,7 +135,7 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-force-logical-processors;
             live-only: true;
-            help: "Tells Roblox how many CPU cores it may use. Leave the default unless you know your CPU; a wrong number can make Roblox slower.";
+            help: Tr.help-ffs-cpu-threads;
             description: Tr.ffs-force-roblox-to-utilize-all;
             body: 60px;
             FfsCombo { value <=> Prefs.ffs-cpu; options: ["Automatic", "1 Core", "2 Cores", "3 Cores", "4 Cores", "6 Cores", "8 Cores", "10 Cores", "12 Cores", "16 Cores", "32 Cores", "64 Cores"]; }
@@ -143,7 +143,7 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-force-async-tasks-threads;
             live-only: true;
-            help: "How many helper threads Roblox uses for loading in the background. Default is fine for almost everyone.";
+            help: Tr.help-ffs-worker-threads;
             description: Tr.ffs-minimum-thread-count-for-background;
             body: 60px;
             FfsCombo { value <=> Prefs.ffs-async; options: ["Automatic", "1 Thread", "2 Threads", "3 Threads", "4 Threads", "6 Threads", "8 Threads", "12 Threads", "16 Threads"]; }
@@ -151,28 +151,28 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-enable-hyper-threading;
             live-only: true;
-            help: "Lets Roblox use your CPU's extra virtual cores. Can help on Intel/AMD CPUs that have them; turn it back off if games stutter.";
+            help: Tr.help-ffs-hyperthreading;
             description: Tr.ffs-may-improve-performance-on-cpus;
             Toggle { checked <=> Prefs.ffs-hyper-threading; }
         }
         FfsRow {
             title: Tr.ffs-task-scheduler-avoid-sleep;
             live-only: true;
-            help: "Keeps the CPU from napping between frames. Can give a few more FPS, but uses more power and drains laptop batteries faster.";
+            help: Tr.help-ffs-disable-cpu-sleep;
             description: Tr.ffs-prevents-cpu-sleep-states-may;
             Toggle { checked <=> Prefs.ffs-avoid-sleep; }
         }
         FfsRow {
             title: Tr.ffs-optimize-cframe-updates;
             live-only: true;
-            help: "Makes moving parts cheaper to update. Safe small FPS gain in busy games.";
+            help: Tr.help-ffs-throttle-parts;
             description: Tr.ffs-optimizes-coordinate-matrix-updates-for;
             Toggle { checked <=> Prefs.ffs-optimize-cframe; }
         }
         FfsRow {
             title: Tr.ffs-memory-probing;
             live-only: true;
-            help: "Advanced Roblox memory setting. Leave it as it is unless a guide told you to change it.";
+            help: Tr.help-ffs-arena-mb;
             description: Tr.ffs-enables-roblox-performance-memory-probing;
             Toggle { checked <=> Prefs.ffs-memory-probing; }
         }
@@ -182,7 +182,7 @@ export component FastFlagSettingsPage inherits VerticalLayout {
     FfsCard {
         FfsRow {
             title: Tr.ffs-roblox-screen-size;
-            help: "Resizes the Roblox window to this size (centred) when you start Roblox from Muttstrap. Only the window changes, not the picture quality inside it.";
+            help: Tr.help-ffs-window-size;
             description: Tr.ffs-resize-the-roblox-window-only;
             body: 60px;
             FfsCombo { value <=> Prefs.ffs-screen-size; options: ["Default", "3840x2160 (4K)", "2560x1440 (2K)", "1920x1080", "1536x864", "1440x810", "1280x720", "1152x648", "1096x616", "960x540", "852x480", "768x432", "696x392"]; }
@@ -190,7 +190,7 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-dynamic-resolution-limits;
             live-only: true;
-            help: "Renders the 3D world at a lower resolution for more FPS. Menus stay sharp, the game itself gets blurrier.";
+            help: Tr.help-ffs-render-scale;
             description: Tr.ffs-caps-internal-3d-render-resolution;
             body: 60px;
             FfsCombo { value <=> Prefs.ffs-dynres; options: ["Default", "240p", "360p", "480p", "720p", "1080p", "2K", "4K"]; }
@@ -198,39 +198,39 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-faster-speed-60hz-physics;
             live-only: true;
-            help: "Runs your character's physics fewer times per second. Movement can feel slidier; some games feel different. Turn off if anything looks wrong.";
+            help: Tr.help-ffs-physics-hz;
             description: Tr.ffs-runs-character-physics-simulation-at;
             Toggle { checked <=> Prefs.ffs-faster-physics; }
         }
         FfsRow {
             title: Tr.ffs-force-gray-sky;
-            help: "Replaces the sky with flat gray. Cleaner look and a tiny FPS gain.";
+            help: Tr.help-ffs-gray-sky;
             description: Tr.ffs-forces-a-flat-gray-sky;
             Toggle { checked <=> Prefs.ffs-gray-sky; }
         }
         FfsRow {
             title: Tr.ffs-no-texture;
-            help: "Removes surface patterns from walls and parts so everything is plain colour. Big FPS boost, much plainer look.";
+            help: Tr.help-ffs-disable-textures;
             description: Tr.ffs-removes-the-pattern-texture-from;
             body: 60px;
             FfsCombo { value <=> Prefs.no-texture; options: ["Default", "FFlags Only", "NVIDIA", "AMD"]; }
         }
         FfsRow {
             title: Tr.ffs-fix-display-scaling-dpi;
-            help: "For high-resolution screens with Windows scaling: makes Roblox render sharper instead of blurry.";
+            help: Tr.help-ffs-high-dpi-blur;
             description: Tr.ffs-disables-dpi-scaling-fixes-for;
             Toggle { checked <=> Prefs.ffs-fix-dpi; }
         }
         FfsRow {
             title: Tr.ffs-minimal-rendering;
             live-only: true;
-            help: "Draws the bare minimum for maximum FPS. Games look very plain. Good for weak PCs or AFK farming.";
+            help: Tr.help-ffs-low-graphics;
             description: Tr.ffs-uses-deterministic-minimal-rendering-for;
             Toggle { checked <=> Prefs.ffs-minimal-rendering; }
         }
         FfsRow {
             title: Tr.ffs-low-poly-meshes;
-            help: "Uses simpler 3D shapes sooner as things get further away. More FPS, blockier distant objects.";
+            help: Tr.help-ffs-lower-mesh-detail;
             description: Tr.ffs-forces-aggressive-csg-mesh-lod;
             Toggle { checked <=> Prefs.ffs-low-poly; }
         }
@@ -269,14 +269,14 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-disable-roblox-telemetry;
             live-only: true;
-            help: "Stops Roblox from sending usage statistics. Does not affect gameplay.";
+            help: Tr.help-ffs-telemetry;
             description: Tr.ffs-blocks-roblox-analytics-tracking-systems;
             Toggle { checked <=> Prefs.ffs-disable-telemetry; }
         }
         FfsRow {
             title: Tr.ffs-disable-in-game-ads;
             live-only: true;
-            help: "Hides Roblox's in-game ad service in games that use it.";
+            help: Tr.help-ffs-in-game-ads;
             description: Tr.ffs-disables-the-adservice-api;
             Toggle { checked <=> Prefs.ffs-disable-ads; }
         }
@@ -289,21 +289,21 @@ export component FastFlagSettingsPage inherits VerticalLayout {
         FfsRow {
             title: Tr.ffs-disable-gui-blur;
             live-only: true;
-            help: "Removes the blur behind the Roblox menu (Esc). Snappier menu, small FPS gain.";
+            help: Tr.help-ffs-disable-esc-blur;
             description: Tr.ffs-disables-the-coregui-menu-background;
             Toggle { checked <=> Prefs.ffs-no-gui-blur; }
         }
         FfsRow {
             title: Tr.ffs-unlimited-camera-zoom;
             live-only: true;
-            help: "Lets you zoom the camera out further than the usual limit, in games that don't set their own.";
+            help: Tr.help-ffs-camera-zoom;
             description: Tr.ffs-bypasses-the-maximum-camera-distance;
             Toggle { checked <=> Prefs.ffs-unlimited-zoom; }
         }
         FfsRow {
             title: Tr.ffs-custom-disconnect-message;
             live-only: true;
-            help: "Your own text on the 'you were disconnected' screen. Just for fun.";
+            help: Tr.help-ffs-disconnect-msg;
             description: Tr.ffs-set-a-custom-message-when;
             divider: false;
             Toggle { checked <=> Prefs.ffs-custom-disconnect; }

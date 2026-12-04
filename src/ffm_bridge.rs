@@ -5,14 +5,16 @@
 use crate::fastflags::{self, Flags};
 use crate::presets::is_stripped_flag;
 use crate::settings::{self, Settings};
-use crate::{roblox, version_profiles, win};
+use crate::{roblox, version_profiles, win, AppWindow, Prefs, SettingsBridge};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use slint::ComponentHandle;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const FFM_MUTEX: &str = "FFlagManager_SingleInstance_Mutex";
@@ -587,11 +589,13 @@ pub fn ffm_claims_protocol(st: &FfmStatus) -> bool {
 }
 
 pub fn should_yield_live_memory(store: &Settings, st: &FfmStatus) -> bool {
-    st.running && store.switch(settings::FFM_COMPANION) && !store.switch(settings::FFM_FORCE_LIVE)
+    store.switch(settings::PRIMARY_INJECTOR_FFM)
+        || (st.running && store.switch(settings::FFM_COMPANION) && !store.switch(settings::FFM_FORCE_LIVE))
 }
 
 pub fn should_skip_startup_json(store: &Settings, st: &FfmStatus) -> bool {
-    st.running && store.switch(settings::FFM_COMPANION) && st.settings.scheduled_apply_delay > 0
+    store.switch(settings::PRIMARY_INJECTOR_FFM)
+        || (st.running && store.switch(settings::FFM_COMPANION) && st.settings.scheduled_apply_delay > 0)
 }
 
 pub fn should_yield_gbs(store: &Settings, st: &FfmStatus) -> bool {
@@ -604,15 +608,224 @@ pub fn has_protocol_conflict(store: &Settings, st: &FfmStatus) -> bool {
         && store.switch(settings::PROTOCOL_INTERCEPTION)
 }
 
+// ---- Primary Injector & Background FFM Conflict Popup ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FfmConflictKind {
+    /// No popup needed (FFM is not running or user chose "Ignore for this session").
+    None,
+    /// FFM is running and FFM is set as Primary FastFlag Injector -> remind user to edit/clear in FFM.
+    FfmIsPrimary,
+    /// FFM is running and Muttstrap is Primary FastFlag Injector -> offer Close FFM / Keep FFM / Ignore.
+    MuttstrapIsPrimaryFfmRunning,
+}
+
+impl FfmConflictKind {
+    pub fn dialog_mode(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::FfmIsPrimary => 1,
+            Self::MuttstrapIsPrimaryFfmRunning => 2,
+        }
+    }
+}
+
+static CONFLICT_SUPPRESSED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_conflict_suppressed() -> bool {
+    CONFLICT_SUPPRESSED.load(Ordering::SeqCst)
+}
+
+pub fn set_conflict_suppressed(suppressed: bool) {
+    CONFLICT_SUPPRESSED.store(suppressed, Ordering::SeqCst);
+}
+
+/// Pure decision matrix for background FFM conflict prompts (`ffm_running x primary_injector_ffm x suppressed`).
+pub fn conflict_prompt_kind(
+    ffm_running: bool,
+    primary_injector_ffm: bool,
+    suppressed_for_session: bool,
+) -> FfmConflictKind {
+    if !ffm_running || suppressed_for_session {
+        return FfmConflictKind::None;
+    }
+    if primary_injector_ffm {
+        FfmConflictKind::FfmIsPrimary
+    } else {
+        FfmConflictKind::MuttstrapIsPrimaryFfmRunning
+    }
+}
+
+/// Gracefully closes `FFM.exe` first via `win::close_processes`, then force-closes if still alive.
+/// Returns `true` when FFM is confirmed exited.
+pub fn close_ffm_process() -> bool {
+    if !is_ffm_running() {
+        return true;
+    }
+    win::close_processes(&[FFM_EXE], false);
+    let grace = Instant::now() + Duration::from_millis(1800);
+    while Instant::now() < grace {
+        if !is_ffm_running() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    win::close_processes(&[FFM_EXE], true);
+    let force_wait = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < force_wait {
+        if !is_ffm_running() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    !is_ffm_running()
+}
+
+/// Opens the FFM conflict dialog in Slint for an already-computed [`FfmConflictKind`].
+pub fn open_conflict_dialog(app: &AppWindow, kind: FfmConflictKind, context: &str) {
+    let sb = app.global::<SettingsBridge>();
+    sb.set_ffm_conflict_mode(kind.dialog_mode());
+    sb.set_ffm_conflict_context(context.into());
+    sb.set_ffm_conflict_status("".into());
+    sb.set_ffm_conflict_busy(false);
+}
+
+/// Evaluates live FFM status against `PRIMARY_INJECTOR_FFM` and opens the conflict popup if needed.
+/// Intended for Wave 2 hookups on startup (after onboarding), FastFlag Editor/Presets edits, and pre-launch.
+pub fn maybe_prompt_conflict(app: &AppWindow, store: &Settings, context: &str) -> FfmConflictKind {
+    let running = if cfg!(test) { false } else { is_ffm_running() };
+    let kind = conflict_prompt_kind(
+        running,
+        store.switch(settings::PRIMARY_INJECTOR_FFM),
+        is_conflict_suppressed(),
+    );
+    if kind != FfmConflictKind::None {
+        open_conflict_dialog(app, kind, context);
+    }
+    kind
+}
+
+/// Wires the FFM Conflict Dialog buttons (`OK / Got it`, `Switch primary to Muttstrap`,
+/// `Close FFM now`, `Keep FFM as primary`, `Ignore for this session`).
+/// Wave 2 calls `ffm_bridge::wire_conflict_dialog(&app, &store)` in `src/main.rs` and mounts
+/// `FfmConflictDialog` in `ui/app.slint`.
+pub fn wire_conflict_dialog(app: &AppWindow, store: &Arc<Settings>) {
+    let sb = app.global::<SettingsBridge>();
+    {
+        let weak = app.as_weak();
+        sb.on_ffm_conflict_dismiss(move || {
+            if let Some(a) = weak.upgrade() {
+                let sb = a.global::<SettingsBridge>();
+                sb.set_ffm_conflict_mode(0);
+                sb.set_ffm_conflict_status("".into());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store_s = store.clone();
+        sb.on_ffm_conflict_switch_muttstrap(move || {
+            let Some(a) = weak.upgrade() else { return };
+            a.global::<Prefs>().set_primary_injector_ffm(false);
+            store_s.set(settings::PRIMARY_INJECTOR_FFM.0, Value::Bool(false));
+            let _ = store_s.save();
+            if !cfg!(test) {
+                publish_heartbeat(&store_s, true);
+            }
+            crate::log::line("FFM", "Switched Primary FastFlag Injector to Muttstrap.");
+            let sb = a.global::<SettingsBridge>();
+            sb.invoke_refresh_ffm_companion();
+            if !cfg!(test) && is_ffm_running() {
+                sb.set_ffm_conflict_mode(FfmConflictKind::MuttstrapIsPrimaryFfmRunning.dialog_mode());
+                sb.set_ffm_conflict_status(
+                    "Primary injector switched to Muttstrap. Close FFM now or ignore for this session.".into(),
+                );
+            } else {
+                sb.set_ffm_conflict_mode(0);
+                sb.set_ffm_conflict_status("".into());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store_k = store.clone();
+        sb.on_ffm_conflict_keep_ffm(move || {
+            let Some(a) = weak.upgrade() else { return };
+            a.global::<Prefs>().set_primary_injector_ffm(true);
+            store_k.set(settings::PRIMARY_INJECTOR_FFM.0, Value::Bool(true));
+            let _ = store_k.save();
+            if !cfg!(test) {
+                publish_heartbeat(&store_k, true);
+            }
+            crate::log::line("FFM", "Kept FFM as Primary FastFlag Injector.");
+            let sb = a.global::<SettingsBridge>();
+            sb.set_ffm_conflict_mode(0);
+            sb.set_ffm_conflict_status("".into());
+            sb.invoke_refresh_ffm_companion();
+        });
+    }
+    {
+        let weak = app.as_weak();
+        sb.on_ffm_conflict_ignore_session(move || {
+            set_conflict_suppressed(true);
+            crate::log::line("FFM", "Suppressed background FFM conflict warnings for this session.");
+            if let Some(a) = weak.upgrade() {
+                let sb = a.global::<SettingsBridge>();
+                sb.set_ffm_conflict_mode(0);
+                sb.set_ffm_conflict_status("".into());
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let store_c = store.clone();
+        sb.on_ffm_conflict_close_ffm(move || {
+            let Some(a) = weak.upgrade() else { return };
+            let sb = a.global::<SettingsBridge>();
+            if sb.get_ffm_conflict_busy() {
+                return;
+            }
+            sb.set_ffm_conflict_busy(true);
+            sb.set_ffm_conflict_status("Closing FFM.exe...".into());
+            let weak_bg = weak.clone();
+            let store_bg = store_c.clone();
+            std::thread::spawn(move || {
+                let closed = close_ffm_process();
+                let _ = refresh_status(&store_bg);
+                let _ = weak_bg.upgrade_in_event_loop(move |a| {
+                    let sb = a.global::<SettingsBridge>();
+                    sb.set_ffm_conflict_busy(false);
+                    sb.invoke_refresh_ffm_companion();
+                    if closed {
+                        crate::log::line("FFM", "Closed background FFM.exe process.");
+                        sb.set_ffm_conflict_mode(0);
+                        sb.set_ffm_conflict_status("".into());
+                    } else {
+                        crate::log::line("FFM", "Failed to close FFM.exe (may be elevated as Administrator).");
+                        sb.set_ffm_conflict_status(
+                            "Could not close FFM.exe automatically (it may be running as Administrator). Close FFM manually or choose Keep FFM as primary.".into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
+}
+
 /// Concise Companion status note appended to Console's live engine banner when FFM is present.
 pub fn console_banner_note(store: &Settings) -> Option<String> {
-    if !store.switch(settings::FFM_COMPANION) {
+    if !store.switch(settings::FFM_COMPANION) && !store.switch(settings::PRIMARY_INJECTOR_FFM) {
         return None;
     }
     let st = status(store);
-    if !st.installed {
+    if !st.installed && !store.switch(settings::PRIMARY_INJECTOR_FFM) {
         return None;
     }
+    let primary_tag = if store.switch(settings::PRIMARY_INJECTOR_FFM) {
+        "Primary: FFM"
+    } else {
+        "Primary: Muttstrap"
+    };
     if st.running {
         let mode = if st.settings.enforcement_mode.is_empty() {
             "active"
@@ -625,12 +838,12 @@ pub fn console_banner_note(store: &Settings) -> Option<String> {
             "Force Override ON"
         };
         Some(format!(
-            "FFM Active ({mode}) • {yield_msg} • {} FFM flag(s)",
+            "FFM Active ({mode}) • {primary_tag} • {yield_msg} • {} FFM flag(s)",
             st.enabled_flag_count
         ))
     } else {
         Some(format!(
-            "FFM Detected (Idle) • {} FFM flag(s) • {} preset(s)",
+            "FFM Detected (Idle) • {primary_tag} • {} FFM flag(s) • {} preset(s)",
             st.enabled_flag_count, st.preset_count
         ))
     }
@@ -787,5 +1000,66 @@ mod tests {
         assert!(!should_skip_startup_json(&store, &st));
         assert!(!should_yield_gbs(&store, &st));
         assert!(has_protocol_conflict(&store, &st));
+
+        // Explicit PRIMARY_INJECTOR_FFM = true yields startup JSON & live memory even when FFM is idle or delay == 0
+        store.set(settings::PRIMARY_INJECTOR_FFM.0, Value::Bool(true));
+        st.settings.scheduled_apply_delay = 0;
+        assert!(should_yield_live_memory(&store, &st));
+        assert!(should_skip_startup_json(&store, &st));
+    }
+
+    #[test]
+    fn conflict_prompt_kind_covers_full_decision_matrix() {
+        // FFM not running -> always None
+        assert_eq!(conflict_prompt_kind(false, false, false), FfmConflictKind::None);
+        assert_eq!(conflict_prompt_kind(false, true, false), FfmConflictKind::None);
+        assert_eq!(conflict_prompt_kind(false, false, true), FfmConflictKind::None);
+        assert_eq!(conflict_prompt_kind(false, true, true), FfmConflictKind::None);
+
+        // Suppressed for session -> always None
+        assert_eq!(conflict_prompt_kind(true, false, true), FfmConflictKind::None);
+        assert_eq!(conflict_prompt_kind(true, true, true), FfmConflictKind::None);
+
+        // Running & not suppressed -> FfmIsPrimary vs MuttstrapIsPrimaryFfmRunning
+        assert_eq!(conflict_prompt_kind(true, true, false), FfmConflictKind::FfmIsPrimary);
+        assert_eq!(conflict_prompt_kind(true, false, false), FfmConflictKind::MuttstrapIsPrimaryFfmRunning);
+    }
+
+    #[test]
+    fn wire_conflict_dialog_buttons_update_settings_and_suppression() {
+        i_slint_backend_testing::init_no_event_loop();
+        set_conflict_suppressed(false);
+        let p = std::env::temp_dir().join(format!("muttstrap-ffm-conflict-{}.json", std::process::id()));
+        let _ = fs::remove_file(&p);
+        let store = Arc::new(Settings::open(p.clone()));
+        let app = AppWindow::new().unwrap();
+        wire_conflict_dialog(&app, &store);
+
+        let sb = app.global::<SettingsBridge>();
+        open_conflict_dialog(&app, FfmConflictKind::MuttstrapIsPrimaryFfmRunning, "Startup");
+        assert_eq!(sb.get_ffm_conflict_mode(), 2);
+        assert_eq!(sb.get_ffm_conflict_context(), "Startup");
+
+        // Keep FFM as primary -> sets PRIMARY_INJECTOR_FFM = true & closes dialog
+        sb.invoke_ffm_conflict_keep_ffm();
+        assert_eq!(sb.get_ffm_conflict_mode(), 0);
+        assert!(store.switch(settings::PRIMARY_INJECTOR_FFM));
+        assert!(app.global::<Prefs>().get_primary_injector_ffm());
+
+        // Switch primary back to Muttstrap -> sets PRIMARY_INJECTOR_FFM = false
+        open_conflict_dialog(&app, FfmConflictKind::FfmIsPrimary, "Editor");
+        assert_eq!(sb.get_ffm_conflict_mode(), 1);
+        sb.invoke_ffm_conflict_switch_muttstrap();
+        assert!(!store.switch(settings::PRIMARY_INJECTOR_FFM));
+        assert!(!app.global::<Prefs>().get_primary_injector_ffm());
+
+        // Ignore for this session -> suppresses further prompts & closes dialog
+        open_conflict_dialog(&app, FfmConflictKind::MuttstrapIsPrimaryFfmRunning, "Launch");
+        sb.invoke_ffm_conflict_ignore_session();
+        assert_eq!(sb.get_ffm_conflict_mode(), 0);
+        assert!(is_conflict_suppressed());
+
+        set_conflict_suppressed(false);
+        let _ = fs::remove_file(&p);
     }
 }

@@ -59,12 +59,12 @@ export global SettingsBridge {
     in-out property <string> import-status: "";
 
     // Updater & Studio status
-    in-out property <string> app-version: "v1.0.0";
+    in-out property <string> app-version: "v1.1.0";
     in-out property <string> update-status: "";
     in-out property <bool> update-busy: false;
     in-out property <string> studio-status: "";
     in-out property <bool> studio-busy: false;
-    in-out property <string> proxy-detected: "Windows 11 WinHTTP auto-detect";
+    in-out property <string> proxy-detected: "Windows 10 / 11 WinHTTP auto-detect";
 
     // FFM Companion Bridge state
     in-out property <string> ffm-status-badge: "Not Installed (Standalone)";
@@ -76,6 +76,11 @@ export global SettingsBridge {
     in-out property <bool> ffm-running: false;
     // FFM found and not yet dealt with: red halo here, red ping on the Settings nav item
     in-out property <bool> ffm-attention: false;
+    // Background FFM Conflict Dialog state (mirrored by ui/ffm_conflict.slint FfmConflictState)
+    in-out property <int> ffm-conflict-mode: 0; // 0 = closed, 1 = FFM is primary, 2 = Muttstrap is primary & FFM running
+    in-out property <string> ffm-conflict-context: "";
+    in-out property <string> ffm-conflict-status: "";
+    in-out property <bool> ffm-conflict-busy: false;
 
     callback privacy-mode-toggled(bool);
     callback stream-mode-toggled(bool);
@@ -85,6 +90,11 @@ export global SettingsBridge {
     callback import-from-ffm();
     callback set-link-handler(bool);
     callback ack-ffm-notice();
+    callback ffm-conflict-dismiss();
+    callback ffm-conflict-close-ffm();
+    callback ffm-conflict-switch-muttstrap();
+    callback ffm-conflict-keep-ffm();
+    callback ffm-conflict-ignore-session();
     callback open-versions-manager();
     callback open-cleanup();
     callback refresh-cleanup-sizes();
@@ -297,19 +307,19 @@ export component SettingsPage inherits VerticalLayout {
         spacing: 8px;
         SetRow {
             title: Tr.lbl-launch-via;
-            help: "ON: pressing Play on the Roblox website opens Roblox through Muttstrap, with your flags, mods and macros. OFF: the website opens plain Roblox and none of Muttstrap's settings are used for that launch.";
+            help: Tr.help-set-website-play;
             description: Tr.set-website-play-opens-muttstrap-and;
             Toggle { checked <=> Prefs.protocol-interception; }
         }
         SetRow {
             title: Tr.lbl-channel;
-            help: "Roblox has test versions called channels. Keep this ON so you always get the normal public version. Only turn it off if you are joining a beta channel on purpose.";
+            help: Tr.help-set-pin-channel;
             description: Tr.set-keeps-deployment-channel-on-live;
             Toggle { checked <=> Prefs.force-live-channel; }
         }
         SetRow {
             title: Tr.lbl-live-injection;
-            help: "On by default. Applies FastFlags directly in RobloxPlayerBeta.exe memory on launch, on game join, and via the watchdog without needing FFM (automatically yields while FFM runs).";
+            help: Tr.help-set-live-injection;
             description: Tr.set-applies-extra-non-json-fastflags;
             Toggle { checked <=> Prefs.live-injection; }
         }
@@ -508,7 +518,7 @@ export component SettingsPage inherits VerticalLayout {
                                     vertical-alignment: center;
                                 }
                                 HelpTip {
-                                    text: "When you press Play on the Roblox website, Windows asks one app to start Roblox. ON: Muttstrap starts it (with your Muttstrap flags, mods and macros). OFF: FFM (or plain Roblox) starts it. Only one app should do this, otherwise they take turns and you never know which settings loaded.";
+                                    text: Tr.help-set-ffm-link-handler;
                                 }
                             }
                             Text {
@@ -529,12 +539,69 @@ export component SettingsPage inherits VerticalLayout {
                         }
                     }
                 }
+                // Primary FastFlag Injector selector (Muttstrap vs FFM)
+                Rectangle {
+                    border-radius: 5px;
+                    background: #ffffff08;
+                    border-width: 1px;
+                    border-color: Prefs.primary-injector-ffm ? #00d4aa66 : #ffffff18;
+                    HorizontalLayout {
+                        padding: 10px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            HorizontalLayout {
+                                spacing: 7px;
+                                alignment: start;
+                                Text {
+                                    text: Tr.ff-primary-injector-title;
+                                    color: Theme.text;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                HelpTip {
+                                    text: Tr.help-set-primary-injector;
+                                }
+                            }
+                            Text {
+                                text: Prefs.primary-injector-ffm
+                                    ? Tr.ff-primary-injector-ffm
+                                    : Tr.ff-primary-injector-mutt;
+                                color: Theme.text-muted;
+                                font-size: 10.5px;
+                                wrap: word-wrap;
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            ModePill {
+                                text: "Muttstrap";
+                                active: !Prefs.primary-injector-ffm;
+                                clicked => {
+                                    Prefs.primary-injector-ffm = false;
+                                    AutoSave.poke();
+                                }
+                            }
+                            ModePill {
+                                text: "FFM";
+                                active: Prefs.primary-injector-ffm;
+                                clicked => {
+                                    Prefs.primary-injector-ffm = true;
+                                    AutoSave.poke();
+                                }
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     spacing: 14px;
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         spacing: 8px;
-                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-companion-coexistence; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Keep ON if you also use FFM. Muttstrap then notices FFM, shares flags with it and steps aside where needed, so the two apps never overwrite each other."; } } }
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-companion-coexistence; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: Tr.help-set-companion-coexist; } } }
                         VerticalLayout {
                             alignment: center;
                             Toggle { checked <=> Prefs.ffm-companion-enabled; }
@@ -543,7 +610,7 @@ export component SettingsPage inherits VerticalLayout {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         spacing: 8px;
-                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-sync-ffm-presets; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Shows your FFM presets inside Muttstrap's Flag Presets page, so you can use them or copy them into your own."; } } }
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-sync-ffm-presets; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: Tr.help-set-sync-ffm-presets; } } }
                         VerticalLayout {
                             alignment: center;
                             Toggle { checked <=> Prefs.ffm-sync-presets; }
@@ -555,7 +622,7 @@ export component SettingsPage inherits VerticalLayout {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         spacing: 8px;
-                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-flag-merge-priority; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "When both apps set the same flag: FFM Wins uses FFM's value, Muttstrap Wins uses Muttstrap's, Off ignores FFM's flags completely. Click the button to switch."; } } }
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-flag-merge-priority; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: Tr.help-set-flag-merge-priority; } } }
                         OutlineButton {
                             width: 132px;
                             text: Prefs.ffm-merge-mode;
@@ -573,7 +640,7 @@ export component SettingsPage inherits VerticalLayout {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         spacing: 8px;
-                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-force-muttstrap-live-engine; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: "Advanced, off by default. While FFM is running, Muttstrap normally leaves its live features to FFM. Turn on only if you want Muttstrap to keep doing them itself."; } } }
+                        HorizontalLayout { horizontal-stretch: 1; spacing: 6px; alignment: start; Text { text: Tr.set-force-muttstrap-live-engine; color: Theme.text-soft; font-size: 11px; vertical-alignment: center; } VerticalLayout { alignment: center; HelpTip { text: Tr.help-set-force-live-engine; } } }
                         VerticalLayout {
                             alignment: center;
                             Toggle { checked <=> Prefs.ffm-force-live; }
@@ -586,43 +653,43 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: "Lower priority when alt-tabbed";
-            help: "When you click away from Roblox, Windows gives it less CPU time (lower priority and power-saving mode) so your other apps stay fast. It does not change Roblox's FPS cap. Full priority comes back the moment you click into the game.";
+            help: Tr.help-set-background-fps;
             description: "While Roblox isn't the active window it gets lower CPU priority, so your other apps stay fast.";
             Toggle { checked <=> Prefs.bg-fps-limiter; }
         }
         SetRow {
             title: Tr.lbl-multi-roblox;
-            help: "Lets you run more than one Roblox window at once (for example two accounts). With it OFF, starting Roblox again closes the one already open.";
+            help: Tr.help-set-multi-instance;
             description: Tr.set-run-several-roblox-clients-at;
             Toggle { checked <=> Prefs.multi-instance; }
         }
         SetRow {
             title: Tr.lbl-confirm-launches;
-            help: "Asks 'are you sure?' before a new launch closes the Roblox you already have open, so you don't lose your game by accident.";
+            help: Tr.help-set-confirm-launches;
             description: Tr.set-confirm-launches-desc;
             Toggle { checked <=> Prefs.confirm-launches; }
         }
         SetRow {
             title: Tr.lbl-background-updates;
-            help: "Starts the Roblox you already have right away and downloads Roblox updates quietly for next time. Faster joins, but needs about 5 GB of free disk space.";
+            help: Tr.help-set-background-updates;
             description: Tr.set-background-updates-desc;
             Toggle { checked <=> Prefs.background-updates; }
         }
         SetRow {
             title: Tr.lbl-tray-icon;
-            help: "Shows a small Muttstrap icon next to the clock. From it you can reopen Muttstrap, copy your server link, rejoin, or close Roblox. It also pops up the server region when you join.";
+            help: Tr.help-set-tray-icon;
             description: Tr.set-keep-a-windows-11-notification;
             Toggle { checked <=> Prefs.tray-icon-enabled; }
         }
         SetRow {
             title: Tr.lbl-min-to-tray;
-            help: "ON: the X button hides Muttstrap next to the clock instead of closing it, so macros and tray features keep running. Use Quit in the tray menu to really close it.";
+            help: Tr.help-set-minimize-to-tray;
             description: Tr.set-clicking-the-title-bar-x;
             Toggle { checked <=> Prefs.minimize-to-tray; }
         }
         SetRow {
             title: "After Roblox starts";
-            help: "What Muttstrap does when it starts Roblox for you. Hide, then come back: the window hides and reopens when you close Roblox. Stay open: the window stays. Close Muttstrap: it closes (with the tray icon or a running macro it waits until Roblox closes).";
+            help: Tr.help-set-after-launch;
             description: "Hide while you play, stay open, or close";
             ComboFace {
                 width: 190px;
@@ -632,7 +699,7 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.set-network-proxy-windows-11-winhttp;
-            help: "Shows the internet proxy Windows uses. Muttstrap follows it automatically for downloads. You normally don't need to do anything here.";
+            help: Tr.help-set-proxy;
             description: SettingsBridge.proxy-detected;
             ComboFace {
                 width: 150px;
@@ -688,7 +755,7 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.set-roblox-studio-bootstrapper-isolated;
-            help: "Installs and opens Roblox Studio (the app for making games) in its own folder, so it can't mix with your normal Roblox.";
+            help: Tr.help-set-studio;
             description: SettingsBridge.studio-status != "" ? SettingsBridge.studio-status : Tr.set-installs-launches-windowsstudio64-in-localappdata;
             OutlineButton {
                 width: 132px;
@@ -699,13 +766,13 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.set-intercept-roblox-studio-protocol-links;
-            help: "ON: the Edit button on the Roblox website opens Studio through Muttstrap. Leave it off if you open Studio the normal way.";
+            help: Tr.help-set-studio-website;
             description: Tr.set-opt-in-route-studio-edit;
             Toggle { checked <=> Prefs.studio-protocol-interception; }
         }
         SetRow {
             title: Tr.lbl-privacy-mode;
-            help: "Empties Roblox's saved cookie file before each launch so it starts fresh. You may have to log in again. Handy on shared PCs.";
+            help: Tr.help-set-clear-cookies;
             description: Tr.set-truncate-robloxcookies-dat-to-0;
             Toggle {
                 checked <=> SettingsBridge.privacy-mode;
@@ -714,7 +781,7 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.lbl-stream-mode;
-            help: "For streamers: hides the game name, server and your account in Discord status, pop-ups and window titles, so viewers can't follow you into servers.";
+            help: Tr.help-set-privacy-mode;
             description: Tr.set-hide-place-and-account-details;
             Toggle {
                 checked <=> SettingsBridge.stream-mode;
@@ -733,7 +800,7 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.hdr-versions-title;
-            help: "Advanced: keep several Roblox versions side by side, switch test channels, or pin one version so it doesn't update. Most people never need this.";
+            help: Tr.help-set-version-profiles;
             description: Tr.set-manage-roblox-version-profiles-switch;
             OutlineButton {
                 width: 120px;
@@ -743,7 +810,7 @@ export component SettingsPage inherits VerticalLayout {
         }
         SetRow {
             title: Tr.set-clear-roblox-cache;
-            help: "Deletes Roblox's temporary files (logs, caches, downloads) to free space or fix odd glitches. Your settings and flags are kept.";
+            help: Tr.help-set-clean-temp;
             description: Tr.set-selectively-clean-roblox-logs-http;
             OutlineButton {
                 width: 120px;

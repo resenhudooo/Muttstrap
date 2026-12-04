@@ -1,6 +1,6 @@
 # Contributing to Muttstrap
 
-Thank you for helping improve Muttstrap! This guide covers project structure, local verification, architectural rules, and the release workflow.
+Thank you for helping improve Muttstrap (https://github.com/4anti/Muttstrap)! This guide covers project structure, local verification, architectural rules, and the release workflow.
 
 ## Prerequisites & Local Commands
 

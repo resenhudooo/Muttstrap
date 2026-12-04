@@ -181,6 +181,12 @@ pub const WELCOME_SEEN: Switch = ("welcomeSeen", false);
 /// Set once the user acted on "FFM is on this PC" (flipped the link switch or chose "Don't show again");
 /// until then Settings pings red and its FFM card glows
 pub const FFM_NOTICE_ACK: Switch = ("ffmNoticeAck", false);
+/// "Vanilla / No Flags at All": force an empty `{}` ClientAppSettings.json (omitting CHANNEL_PIN too) and skip live injection
+pub const VANILLA_NO_FLAGS: Switch = ("vanillaNoFlagsLaunch", false);
+/// Hide FastFlag prefixes (`FFlag`, `DFInt`, ...) visually in the FastFlag Editor list while keeping canonical keys on disk
+pub const COMPACT_FLAG_NAMES: Switch = ("compactFlagNames", false);
+/// Primary FastFlag Injector: `false` = Muttstrap owns ClientAppSettings.json & live memory; `true` = FFM owns them
+pub const PRIMARY_INJECTOR_FFM: Switch = ("primaryFastFlagInjectorFfm", false);
 
 impl Settings {
     pub fn switch(&self, (key, default): Switch) -> bool {

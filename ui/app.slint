@@ -5,8 +5,10 @@ export { Tr, LangPrompt } from "i18n.slint";
 export { NavState } from "nav.slint";
 export { UpdateState } from "update.slint";
 export { OnboardingState } from "onboarding.slint";
+export { FfmConflictState } from "ffm_conflict.slint";
 export { AutoSave } from "autosave.slint";
 import { OnboardingDialog, OnboardingState } from "onboarding.slint";
+import { FfmConflictDialog, FfmConflictState } from "ffm_conflict.slint";
 export { AboutVideo } from "pages/about.slint";
 export { Prefs, GbsPrefs, IntegrationPrefs } from "prefs.slint";
 import { TitleBar, SearchHit, LinksState } from "chrome.slint";
@@ -27,6 +29,7 @@ import { ModsPage, ModsDialog, ModsPrefs } from "pages/mods.slint";
 import { FastFlagSettingsPage } from "pages/fastflagsettings.slint";
 import { MacroPage } from "pages/macro.slint";
 import { OptimizerPage } from "pages/optimizer.slint";
+import { AdvisorPage, AdvisorState, AdvisorRecRow } from "pages/advisor.slint";
 import { ConsolePage, LogLine, HistoryEntry } from "pages/console.slint";
 export { HistoryEntry }
 import { AppearancePage, AppearanceState } from "pages/appearance.slint";
@@ -39,6 +42,7 @@ import { VersionsDialog, VersionsManager, VersionProfileRow } from "pages/versio
 export { FlagEditor, FlagRow } from "pages/fastflageditor.slint";
 export { VersionsManager, VersionProfileRow }
 export { OptimizerState, TweakItem, TweakPair, CleanupItem } from "pages/optimizer.slint";
+export { AdvisorState, AdvisorRecRow }
 export { MacroState, ComboItem, CustomMacroCard, CustomActionRow } from "pages/macro.slint";
 export { CustomIntegrationRow, IntegrationsExtra } from "pages/integrations.slint";
 export { ModsPrefs } from "pages/mods.slint";
@@ -85,6 +89,7 @@ export component AppWindow inherits Window {
     callback open-mods-folder();
     callback open-mods-help();
     callback open-mods-compat();
+    callback page-opened(int);
 
     // the app is always dark, so std widgets (AboutSlint) and unstyled text use dark-scheme colours
     init => { Palette.color-scheme = ColorScheme.dark; }
@@ -101,6 +106,7 @@ export component AppWindow inherits Window {
         fl.content-y = 0px;
         tb.search-text = "";
         root.search-hits = [];
+        root.page-opened(i);
     }
 
     Image {
@@ -138,7 +144,7 @@ export component AppWindow inherits Window {
         select(i) => { root.open-page(i); }
     }
 
-    // Auto-run presets strip (hidden on Flag Presets itself, which lists them)
+    // Auto-execute presets strip (hidden on Flag Presets itself, which lists them)
     property <bool> show-strip: root.current-page != 2
         && (PresetFlagsPrefs.active-global.length + PresetFlagsPrefs.active-game.length) > 0;
     property <length> strip-h: root.show-strip ? 34px : 0px;
@@ -179,10 +185,7 @@ export component AppWindow inherits Window {
                     open-compat => { root.open-mods-compat(); }
                 }
                 if root.current-page == 7: FastFlagPage {
-                    open-editor => {
-                        root.current-page = 15;
-                        fl.content-y = 0px;
-                    }
+                    open-editor => { root.open-page(15); }
                 }
                 if root.current-page == 8: FastFlagSettingsPage { }
                 if root.current-page == 9: MacroPage { }
@@ -205,6 +208,7 @@ export component AppWindow inherits Window {
                         fl.content-y = 0px;
                     }
                 }
+                if root.current-page == 16: AdvisorPage { }
             }
         }
 
@@ -314,6 +318,13 @@ export component AppWindow inherits Window {
         height: root.height - Theme.titlebar-h;
         open-link(w) => { root.open-link(w); }
         open-settings => { root.open-page(13); }
+    }
+
+    // FFM companion conflict popup (triggered on startup after onboarding, editor/presets, and launch)
+    if FfmConflictState.mode != 0 && !LangPrompt.visible && OnboardingState.step == 0: FfmConflictDialog {
+        y: Theme.titlebar-h;
+        width: root.width;
+        height: root.height - Theme.titlebar-h;
     }
 
     // search matches, drawn last so they sit over the page; same width as the search box

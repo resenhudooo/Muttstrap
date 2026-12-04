@@ -15,10 +15,12 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use slint::ComponentHandle;
+use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -34,6 +36,12 @@ const USER_AGENT: &str = concat!("Muttstrap/", env!("CARGO_PKG_VERSION"));
 // check right after the window is up, so the pill never sits on an unchecked state
 const STARTUP_CHECK_DELAY: Duration = Duration::from_millis(300);
 const RECHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+/// Backoff schedule for automatic fast retries on transient update-check errors: 15s -> 60s -> 5m.
+pub const FAST_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+];
 
 /// GitHub releases endpoint checked for updates (overrideable at build time via `MUTTSTRAP_RELEASE_API_URL`).
 pub const DEFAULT_RELEASE_API_URL: &str = match option_env!("MUTTSTRAP_RELEASE_API_URL") {
@@ -313,6 +321,98 @@ fn update_agent() -> ureq::Agent {
     crate::http::build_agent(DEFAULT_RELEASE_API_URL, USER_AGENT, CONNECT_TIMEOUT, READ_TIMEOUT)
 }
 
+/// Formats a `ureq::Error` from `check_release` into a detailed diagnostic string for the Console log.
+pub fn format_ureq_check_error(err: &ureq::Error) -> String {
+    match err {
+        ureq::Error::Status(code, resp) => {
+            let status_text = resp.status_text().trim();
+            let retry_after = resp
+                .header("Retry-After")
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let rate_remaining = resp.header("X-RateLimit-Remaining").map(str::trim);
+            let is_rate_limited = *code == 429 || (*code == 403 && rate_remaining == Some("0"));
+            let mut out = if is_rate_limited {
+                format!("GitHub API rate limit (HTTP {code} {status_text})")
+            } else if status_text.is_empty() {
+                format!("HTTP {code}")
+            } else {
+                format!("HTTP {code} {status_text}")
+            };
+            if let Some(ra) = retry_after {
+                out.push_str(&format!("; retry-after={ra}"));
+            }
+            out
+        }
+        ureq::Error::Transport(t) => format!("Network/TLS error ({:?}): {t}", t.kind()),
+    }
+}
+
+/// Produces a concise, human-readable failure reason for `UpdateState.error-detail` on the pill tooltip.
+pub fn short_error_detail(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("missing .exe.sha256") {
+        return "Missing .exe.sha256 release asset".into();
+    }
+    if lower.contains("missing .exe.sig") {
+        return "Missing .exe.sig release asset".into();
+    }
+    if lower.contains("missing muttstrap.exe") {
+        return "Missing .exe release asset".into();
+    }
+    if lower.contains("non-https") {
+        return "Non-HTTPS release asset URL".into();
+    }
+    if lower.contains("rate limit") || lower.contains("http 429") {
+        return "GitHub API rate limit (HTTP 429/403)".into();
+    }
+    if let Some(pos) = err.find("HTTP ") {
+        let slice = &err[pos..];
+        let end = slice.find([';', '\n']).unwrap_or(slice.len()).min(36);
+        return slice[..end].trim().to_owned();
+    }
+    if lower.contains("dns") {
+        return "DNS lookup failed".into();
+    }
+    if lower.contains("timed out") || lower.contains("timeout") {
+        return "Connection timed out".into();
+    }
+    if lower.contains("tls") || lower.contains("ssl") || lower.contains("certificate") || lower.contains("handshake") {
+        return "TLS/certificate handshake failed".into();
+    }
+    if lower.contains("network") || lower.contains("connectionfailed") || lower.contains("connection") {
+        return "Network/proxy connection error".into();
+    }
+    if lower.contains("parsing release metadata") || lower.contains("json") {
+        return "Invalid GitHub JSON response".into();
+    }
+    let trimmed = err.trim();
+    if trimmed.chars().count() <= 48 {
+        trimmed.to_owned()
+    } else {
+        let prefix: String = trimmed.chars().take(45).collect();
+        format!("{prefix}...")
+    }
+}
+
+/// Returns `true` for errors worth retrying on the fast backoff schedule (`15s -> 60s -> 5m`).
+pub fn is_transient_check_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    !(lower.contains("missing .exe.sha256")
+        || lower.contains("missing .exe.sig")
+        || lower.contains("missing muttstrap.exe")
+        || lower.contains("non-https")
+        || lower.contains("missing tag_name"))
+}
+
+/// Returns the backoff delay for `retry_attempt` (`0 => 15s`, `1 => 60s`, `2 => 5m`, `>= 3 => None`).
+pub fn next_retry_delay(retry_attempt: u32, err: &str) -> Option<Duration> {
+    if !is_transient_check_error(err) {
+        return None;
+    }
+    FAST_RETRY_DELAYS.get(retry_attempt as usize).copied()
+}
+
 /// Read-only check against the GitHub releases API: is a newer, fully signed release published?
 /// Never downloads the binary; `stage_release` does that once the user asks for it.
 pub fn check_release(
@@ -336,18 +436,21 @@ pub fn check_release(
         // GitHub answers 404 when no release is published yet: nothing newer exists to install.
         Err(ureq::Error::Status(404, _)) => {
             record_check_success(store);
-            log::line(LOG_CAT, "No published release found (HTTP 404); treating this build as current.");
+            log::line(LOG_CAT, &format!("No published release found at {api_url} (HTTP 404); treating build as current."));
             return Ok(CheckOutcome::UpToDate);
         }
         other => other,
     };
     let release: ReleasePayload = match response
-        .map_err(|e| format!("Failed fetching release metadata: {e}"))
-        .and_then(|r| r.into_json::<ReleasePayload>().map_err(|e| format!("Failed parsing release metadata: {e}")))
-    {
+        .map_err(|e| format_ureq_check_error(&e))
+        .and_then(|r| {
+            r.into_json::<ReleasePayload>()
+                .map_err(|e| format!("Failed parsing release metadata JSON: {e}"))
+        }) {
         Ok(rel) => rel,
         Err(e) => {
             record_check_failure(store);
+            log::line(LOG_CAT, &format!("Update check failed ({api_url}): {e}"));
             return Err(e);
         }
     };
@@ -361,11 +464,12 @@ pub fn check_release(
         Ok(b) => b,
         Err(e) => {
             record_check_failure(store);
-            log::line(LOG_CAT, &e);
+            log::line(LOG_CAT, &format!("Update check failed ({api_url}): {e}"));
             return Err(e);
         }
     };
 
+    record_check_success(store);
     Ok(CheckOutcome::Available(AvailableUpdate {
         tag: release.tag_name.clone(),
         notes: release.body.trim().to_owned(),
@@ -396,6 +500,7 @@ pub fn stage_release(store: &Settings, update: &AvailableUpdate, pubkey: &[u8; 3
         Ok(t) => t,
         Err(e) => {
             record_check_failure(store);
+            log::line(LOG_CAT, &e);
             return Err(e);
         }
     };
@@ -408,6 +513,7 @@ pub fn stage_release(store: &Settings, update: &AvailableUpdate, pubkey: &[u8; 3
         Ok(t) => t,
         Err(e) => {
             record_check_failure(store);
+            log::line(LOG_CAT, &e);
             return Err(e);
         }
     };
@@ -483,6 +589,18 @@ pub fn stage_release(store: &Settings, update: &AvailableUpdate, pubkey: &[u8; 3
     Ok(UpdateOutcome::StagedAndSpawned)
 }
 
+#[derive(Default)]
+struct RetryState {
+    attempt: AtomicU32,
+    generation: AtomicU64,
+}
+
+type SharedRetry = Arc<RetryState>;
+
+thread_local! {
+    static RETRY_TIMER: RefCell<Option<slint::Timer>> = const { RefCell::new(None) };
+}
+
 /// Wires the title-bar update pill, the update dialog and Settings > "Check for Updates".
 /// Release builds check once shortly after startup; nothing downloads until the user clicks "Update now".
 pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
@@ -495,16 +613,20 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
         "Signed auto-updater ready".into()
     });
     sb.set_update_busy(false);
-    app.global::<UpdateState>().set_current_version(version.into());
+    let us = app.global::<UpdateState>();
+    us.set_current_version(version.into());
+    us.set_error_detail("".into());
 
-    let pending: Arc<Mutex<Option<AvailableUpdate>>> = Arc::default();
+    let pending: PendingUpdate = Arc::default();
+    let retry: SharedRetry = Arc::default();
     {
-        let (weak, store, pending) = (app.as_weak(), store.clone(), pending.clone());
-        app.global::<UpdateState>().on_check(move || start_check(&weak, &store, &pending, true));
+        let (weak, store, pending, retry) = (app.as_weak(), store.clone(), pending.clone(), retry.clone());
+        app.global::<UpdateState>()
+            .on_check(move || start_check(&weak, &store, &pending, &retry, true));
     }
     {
-        let (weak, store, pending) = (app.as_weak(), store.clone(), pending.clone());
-        sb.on_check_for_updates(move || start_check(&weak, &store, &pending, true));
+        let (weak, store, pending, retry) = (app.as_weak(), store.clone(), pending.clone(), retry.clone());
+        sb.on_check_for_updates(move || start_check(&weak, &store, &pending, &retry, true));
     }
     {
         let (weak, store, pending) = (app.as_weak(), store.clone(), pending.clone());
@@ -512,13 +634,18 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
     }
     // snapshots and tests never phone home; every real run checks shortly after start, then every 30 min
     if !cfg!(test) && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() {
-        let (weak, store_c, pending_c) = (app.as_weak(), store.clone(), pending.clone());
-        slint::Timer::single_shot(STARTUP_CHECK_DELAY, move || start_check(&weak, &store_c, &pending_c, false));
-        let (weak, store_c, pending_c) = (app.as_weak(), store.clone(), pending.clone());
+        let (weak, store_c, pending_c, retry_c) = (app.as_weak(), store.clone(), pending.clone(), retry.clone());
+        slint::Timer::single_shot(STARTUP_CHECK_DELAY, move || {
+            start_check(&weak, &store_c, &pending_c, &retry_c, false);
+        });
+        let (weak, store_c, pending_c, retry_c) = (app.as_weak(), store.clone(), pending.clone(), retry);
         let timer = slint::Timer::default();
         timer.start(slint::TimerMode::Repeated, RECHECK_EVERY, move || {
-            if weak.upgrade().is_some_and(|a| a.global::<UpdateState>().get_status() != "available") {
-                start_check(&weak, &store_c, &pending_c, false);
+            if weak.upgrade().is_some_and(|a| {
+                let st = a.global::<UpdateState>().get_status();
+                st != "available" && st != "checking" && st != "downloading"
+            }) {
+                start_check(&weak, &store_c, &pending_c, &retry_c, false);
             }
         });
         // the timer lives as long as the app
@@ -530,18 +657,30 @@ type PendingUpdate = Arc<Mutex<Option<AvailableUpdate>>>;
 
 /// Runs `check_release` off the UI thread and reflects the result in the title-bar pill / Settings.
 /// `manual` (a click) opens the dialog when an update exists; the quiet startup check shows a toast instead.
-fn start_check(weak: &slint::Weak<AppWindow>, store: &Arc<Settings>, pending: &PendingUpdate, manual: bool) {
+fn start_check(
+    weak: &slint::Weak<AppWindow>,
+    store: &Arc<Settings>,
+    pending: &PendingUpdate,
+    retry: &SharedRetry,
+    manual: bool,
+) {
     let Some(app) = weak.upgrade() else { return };
     let us = app.global::<UpdateState>();
     if us.get_status() == "checking" || us.get_status() == "downloading" {
         return;
     }
+    RETRY_TIMER.with(|slot| *slot.borrow_mut() = None);
+    let check_gen = retry.generation.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+    if manual {
+        retry.attempt.store(0, Ordering::SeqCst);
+    }
     us.set_status("checking".into());
+    us.set_error_detail("".into());
     app.global::<SettingsBridge>().set_update_busy(true);
-    let (weak, store, pending) = (weak.clone(), store.clone(), pending.clone());
+    let (weak, store, pending, retry) = (weak.clone(), store.clone(), pending.clone(), retry.clone());
     thread::spawn(move || {
         let res = check_release(&store, DEFAULT_RELEASE_API_URL, env!("CARGO_PKG_VERSION"), &active_verify_key());
-        let (status, note, latest, notes) = match res {
+        let (status, note, detail, err_raw, latest, notes) = match res {
             Ok(CheckOutcome::Available(u)) => {
                 if !manual {
                     crate::tray::notify(
@@ -549,27 +688,58 @@ fn start_check(weak: &slint::Weak<AppWindow>, store: &Arc<Settings>, pending: &P
                         &format!("Version {} is ready. Open Muttstrap and click the update button.", u.tag),
                     );
                 }
-                let shown = ("available", format!("Update available: {}", u.tag), u.tag.clone(), u.notes.clone());
+                let shown = (
+                    "available",
+                    format!("Update available: {}", u.tag),
+                    String::new(),
+                    None,
+                    u.tag.clone(),
+                    u.notes.clone(),
+                );
                 *pending.lock().unwrap_or_else(|p| p.into_inner()) = Some(u);
                 shown
             }
-            Ok(CheckOutcome::UpToDate) => {
-                ("current", format!("Up to date (v{})", env!("CARGO_PKG_VERSION")), String::new(), String::new())
-            }
-            Ok(CheckOutcome::Disabled) => {
-                ("off", "Auto-updates are disabled in settings.json".into(), String::new(), String::new())
-            }
+            Ok(CheckOutcome::UpToDate) => (
+                "current",
+                format!("Up to date (v{})", env!("CARGO_PKG_VERSION")),
+                String::new(),
+                None,
+                String::new(),
+                String::new(),
+            ),
+            Ok(CheckOutcome::Disabled) => (
+                "off",
+                "Auto-updates are disabled in settings.json".into(),
+                String::new(),
+                None,
+                String::new(),
+                String::new(),
+            ),
             Ok(CheckOutcome::UnconfiguredKey) => (
                 "off",
                 "Update check skipped: release signing key not configured".into(),
                 String::new(),
+                None,
+                String::new(),
                 String::new(),
             ),
-            Err(e) => ("error", format!("Update check failed: {e}"), String::new(), String::new()),
+            Err(e) => {
+                let detail = short_error_detail(&e);
+                (
+                    "error",
+                    format!("Update check failed: {e}"),
+                    detail,
+                    Some(e),
+                    String::new(),
+                    String::new(),
+                )
+            }
         };
+        let weak_cb = weak.clone();
         let _ = weak.upgrade_in_event_loop(move |app| {
             let us = app.global::<UpdateState>();
             us.set_status(status.into());
+            us.set_error_detail(detail.into());
             if status == "available" {
                 us.set_latest_version(latest.into());
                 us.set_notes(notes.into());
@@ -581,6 +751,36 @@ fn start_check(weak: &slint::Weak<AppWindow>, store: &Arc<Settings>, pending: &P
             let sb = app.global::<SettingsBridge>();
             sb.set_update_busy(false);
             sb.set_update_status(note.into());
+
+            if retry.generation.load(Ordering::SeqCst) != check_gen {
+                return;
+            }
+            if let Some(err_msg) = err_raw {
+                if !cfg!(test) && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() {
+                    let attempt = retry.attempt.load(Ordering::SeqCst);
+                    if let Some(delay) = next_retry_delay(attempt, &err_msg) {
+                        let next_num = attempt + 1;
+                        retry.attempt.store(next_num, Ordering::SeqCst);
+                        log::line(
+                            LOG_CAT,
+                            &format!(
+                                "Scheduling automatic update check retry {next_num}/{} in {}s.",
+                                FAST_RETRY_DELAYS.len(),
+                                delay.as_secs()
+                            ),
+                        );
+                        let (weak_r, store_r, pending_r, retry_r) =
+                            (weak_cb.clone(), store.clone(), pending.clone(), retry.clone());
+                        let timer = slint::Timer::default();
+                        timer.start(slint::TimerMode::SingleShot, delay, move || {
+                            start_check(&weak_r, &store_r, &pending_r, &retry_r, false);
+                        });
+                        RETRY_TIMER.with(|slot| *slot.borrow_mut() = Some(timer));
+                    }
+                }
+            } else {
+                retry.attempt.store(0, Ordering::SeqCst);
+            }
         });
     });
 }
@@ -921,5 +1121,38 @@ mod tests {
         assert!(!store.get_str("lastSuccessfulUpdateCheckUtc", "").is_empty());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn error_formatting_and_retry_backoff_15s_60s_5m() {
+        let resp_429 = ureq::Response::new(429, "Too Many Requests", "{}").unwrap();
+        let err_429 = ureq::Error::Status(429, resp_429);
+        let msg_429 = format_ureq_check_error(&err_429);
+        assert!(msg_429.contains("429"), "{msg_429}");
+        assert!(short_error_detail(&msg_429).contains("429"));
+
+        let resp_502 = ureq::Response::new(502, "Bad Gateway", "").unwrap();
+        let msg_502 = format_ureq_check_error(&ureq::Error::Status(502, resp_502));
+        assert!(msg_502.contains("HTTP 502"), "{msg_502}");
+        assert_eq!(short_error_detail(&msg_502), "HTTP 502 Bad Gateway");
+
+        assert_eq!(
+            short_error_detail("Refusing unsigned update: missing .exe.sig asset."),
+            "Missing .exe.sig release asset"
+        );
+        assert_eq!(
+            short_error_detail("Network/TLS error (Dns): failed to lookup address"),
+            "DNS lookup failed"
+        );
+
+        assert_eq!(next_retry_delay(0, &msg_502), Some(Duration::from_secs(15)));
+        assert_eq!(next_retry_delay(1, &msg_502), Some(Duration::from_secs(60)));
+        assert_eq!(next_retry_delay(2, &msg_502), Some(Duration::from_secs(300)));
+        assert_eq!(next_retry_delay(3, &msg_502), None, "max 3 fast retries");
+        assert_eq!(
+            next_retry_delay(0, "Refusing unsigned update: missing .exe.sig asset."),
+            None,
+            "missing release asset is not retried on fast backoff"
+        );
     }
 }

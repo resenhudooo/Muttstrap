@@ -1,4 +1,4 @@
-//! Windows 11 WinHTTP system proxy & PAC auto-config resolver (`WinHttpGetIEProxyConfigForCurrentUser`
+//! Windows 10 / 11 WinHTTP system proxy & PAC auto-config resolver (`WinHttpGetIEProxyConfigForCurrentUser`
 //! and `WinHttpGetProxyForUrl`). Strictly isolates Win32 FFI under `src/win/`.
 use std::ffi::c_void;
 use std::ptr;
@@ -10,7 +10,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_CURRENT_USER_IE_PROXY_CONFIG, WINHTTP_PROXY_INFO,
 };
 
-/// Snapshot of Windows 11 system proxy settings for the current user.
+/// Snapshot of Windows 10 / 11 system proxy settings for the current user.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemProxyConfig {
     pub auto_detect: bool,
@@ -41,7 +41,7 @@ unsafe fn take_winhttp_str(ptr_raw: *mut u16) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// Reads the current user's Windows 11 system proxy configuration via WinHTTP.
+/// Reads the current user's Windows 10 / 11 system proxy configuration via WinHTTP.
 pub fn current_user_proxy_config() -> SystemProxyConfig {
     // SAFETY: zero-initialized WinHTTP struct; returned string pointers are freed via `GlobalFree`.
     unsafe {
@@ -58,7 +58,7 @@ pub fn current_user_proxy_config() -> SystemProxyConfig {
     }
 }
 
-/// Resolves the proxy URL for `target_url` using Windows 11 static proxy settings, bypass rules,
+/// Resolves the proxy URL for `target_url` using Windows 10 / 11 static proxy settings, bypass rules,
 /// and WPAD/PAC (`WinHttpGetProxyForUrl`) when configured. Returns `None` for direct connections.
 pub fn resolve_system_proxy_for_url(target_url: &str) -> Option<String> {
     let cfg = current_user_proxy_config();
@@ -82,19 +82,19 @@ pub fn resolve_system_proxy_for_url(target_url: &str) -> Option<String> {
     None
 }
 
-/// Human-readable one-line summary of detected Windows 11 proxy state for Settings UI.
+/// Human-readable one-line summary of detected Windows 10 / 11 proxy state for Settings UI.
 pub fn describe_system_proxy() -> String {
     let cfg = current_user_proxy_config();
     if let Some(p) = cfg.proxy {
-        return format!("Win11 System Proxy active: {p}");
+        return format!("Win10/11 System Proxy active: {p}");
     }
     if let Some(pac) = cfg.auto_config_url {
-        return format!("Win11 PAC auto-config: {pac}");
+        return format!("Win10/11 PAC auto-config: {pac}");
     }
     if cfg.auto_detect {
-        return "Win11 WinHTTP auto-detect (WPAD) enabled".into();
+        return "Win10/11 WinHTTP auto-detect (WPAD) enabled".into();
     }
-    "Direct connection (no Windows 11 system proxy configured)".into()
+    "Direct connection (no Windows 10 / 11 system proxy configured)".into()
 }
 
 fn resolve_pac_proxy(target_url: &str, auto_detect: bool, pac_url: Option<&str>) -> Option<String> {

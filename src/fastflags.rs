@@ -4,9 +4,10 @@
 use crate::settings::{self, Settings};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
+    sync::OnceLock,
 };
 
 /// uppercase name -> (name as written, value). Sorted case-insensitively, last write wins.
@@ -153,25 +154,212 @@ pub fn put(f: &mut Flags, name: &str, value: impl Into<String>) {
     f.insert(name.to_ascii_uppercase(), (name.to_owned(), value.into()));
 }
 
-/// Valid Roblox FastFlag prefixes (longest first so `SDFFlag` matches before `DFFlag`/`FFlag`).
-const VALID_FLAG_PREFIXES: [&str; 14] = [
-    "SDFFlag", "SDFInt", "DFFlag", "SFFlag", "DFInt", "SFInt", "DFFloat", "DFString", "DFLog",
-    "FFlag", "FInt", "FFloat", "FString", "FLog",
+/// All 15 valid Roblox FastFlag prefixes (longest first so `SDFFlag` matches before `DFFlag`/`FFlag`,
+/// and `DFString`/`SFString` match before `FString`).
+pub const VALID_FLAG_PREFIXES: [&str; 15] = [
+    "DFString", "SFString", "SDFFlag", "DFFloat", "SDFInt",
+    "DFFlag", "SFFlag", "FString", "DFInt", "SFInt",
+    "DFLog", "FFloat", "FFlag", "FInt", "FLog",
 ];
 
-/// True for anything that can be a FastFlag name: a type prefix in any casing (`FFlagX`, `fflagx`), or a
-/// bare Roblox-style name starting with a capital letter (FFM keeps some without a prefix). Cache and
-/// metadata keys that slip in through imports (`installed`, `ts`, `schema_version`, `note`) are not flags.
-pub fn looks_like_flag_name(name: &str) -> bool {
-    let t = name.trim();
-    let lower = t.to_ascii_lowercase();
-    VALID_FLAG_PREFIXES.iter().any(|p| lower.starts_with(&p.to_ascii_lowercase())) || t.starts_with(|c: char| c.is_ascii_uppercase())
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    if s.len() >= prefix.len()
+        && s.is_char_boundary(prefix.len())
+        && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
 }
 
-/// True when `name` starts with a recognized Roblox FastFlag type prefix (`FFlag`, `DFInt`, etc.).
+/// How [`canonicalize_flag_name`] transformed a raw input name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefixChange {
+    Unchanged,
+    /// Fixed prefix casing or `DFlag` -> `DFFlag` typo (e.g. `fflagdebugskygray` -> `FFlagDebugSkyGray`).
+    NormalizedPrefix { from: String, to: String },
+    /// Prefix was already canonical, but full casing matched a known catalog flag.
+    NormalizedCase { from: String, to: String },
+    /// Bare name without prefix matched a known catalog flag by suffix (e.g. `DebugSkyGray` -> `FFlagDebugSkyGray`).
+    ResolvedFromCatalog { from: String, to: String },
+    /// Bare name not in any catalog had its prefix inferred from the flag value.
+    InferredFromValue { from: String, to: String, prefix: &'static str },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalName {
+    pub name: String,
+    pub change: PrefixChange,
+}
+
+impl CanonicalName {
+    #[allow(dead_code)]
+    pub fn was_changed(&self) -> bool {
+        !matches!(self.change, PrefixChange::Unchanged)
+    }
+}
+
+/// Infers a canonical Roblox FastFlag prefix from a value string when the flag name has no prefix.
+pub fn infer_prefix_from_value(value: &str) -> &'static str {
+    let v = value.trim();
+    if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("false") {
+        "FFlag"
+    } else if v.parse::<i64>().is_ok() {
+        "FInt"
+    } else if v.parse::<f64>().ok().is_some_and(f64::is_finite) {
+        "FFloat"
+    } else {
+        "FString"
+    }
+}
+
+/// Fast O(1) lookup index for canonical flag names (exact full name & bare clean suffix).
+#[derive(Clone, Debug, Default)]
+pub struct CatalogLookup {
+    exact: HashMap<String, String>,
+    by_clean: HashMap<String, String>,
+    use_live_known: bool,
+}
+
+impl CatalogLookup {
+    fn insert_name(&mut self, name: &str) {
+        let trimmed = name.trim();
+        if !has_valid_prefix(trimmed) {
+            return;
+        }
+        self.exact
+            .entry(trimmed.to_ascii_uppercase())
+            .or_insert_with(|| trimmed.to_owned());
+        let clean = clean_flag_name(trimmed).to_ascii_uppercase();
+        if !clean.is_empty() {
+            self.by_clean.entry(clean).or_insert_with(|| trimmed.to_owned());
+        }
+    }
+
+    fn static_base() -> &'static CatalogLookup {
+        static BASE: OnceLock<CatalogLookup> = OnceLock::new();
+        BASE.get_or_init(|| {
+            let mut idx = CatalogLookup::default();
+            // 1. Bundled allowlist takes highest precedence (includes FFlagDebugSkyGray, graphics flags, etc.).
+            let (bundled, _) = crate::known_flags::bundled_baseline().search("", usize::MAX);
+            for name in bundled {
+                idx.insert_name(&name);
+            }
+            // 2. Built-in Muttstrap toggle & channel pin flags.
+            for (_, _, flags) in TOGGLES {
+                for (name, _) in *flags {
+                    idx.insert_name(name);
+                }
+            }
+            for (name, _) in CHANNEL_PIN {
+                idx.insert_name(name);
+            }
+            for name in [
+                "DFIntCSGLevelOfDetailSwitchingDistanceStatic",
+                "FIntDebugForceMSAASamples",
+                "FFlagDebugForceDisableShadows",
+                "FFlagDisablePostFx",
+                "FFlagDebugDisableRenderingPostEffects",
+                "FFlagDebugDisableOTAMaterialTexture",
+                "DFFlagDebugRenderForceTechnologyVoxel",
+                "FFlagDebugForceFutureIsBrightPhase3",
+                "FFlagDebugDisplayFPS",
+                "FStringTerrainMaterialTable2022",
+                "FStringTerrainMaterialTablePre2022",
+                "DFIntDebugTextureManagerSkipMips",
+                "DFIntRuntimeConcurrency",
+                "FIntTaskSchedulerAutoThreadLimit",
+                "DFIntInterpolationNumParallelTasks",
+                "DFIntMegaReplicatorNumParallelTasks",
+                "DFIntNetworkClusterPacketCacheNumParallelTasks",
+                "DFIntReplicationDataCacheNumParallelTasks",
+                "FIntLuaGcParallelMinMultiTasks",
+                "FIntSmoothClusterTaskQueueMaxParallelTasks",
+                "DFIntPhysicsReceiveNumParallelTasks",
+                "FIntSimWorldTaskQueueParallelTasks",
+                "FIntTaskSchedulerAsyncTasksMinimumThreadCount",
+                "DFIntDebugDynamicRenderKiloPixels",
+                "FFlagRenderDynamicResolutionScale12",
+                "FFlagReconnectDisabled",
+                "FStringReconnectDisabledReason",
+            ] {
+                idx.insert_name(name);
+            }
+            idx
+        })
+    }
+
+    /// Zero-clone handle combining bundled baseline + built-in flags + live `known_flags` / offsets.
+    pub fn current() -> Self {
+        Self {
+            exact: HashMap::new(),
+            by_clean: HashMap::new(),
+            use_live_known: true,
+        }
+    }
+
+    /// Looks up a canonical name:
+    /// - If `query` already has a valid prefix (any casing), ONLY matches the exact prefixed full name
+    ///   (never swaps e.g. `DFFlagFoo` to `FFlagFoo`).
+    /// - If `query` is bare (no prefix), matches by bare suffix (e.g. `DebugSkyGray` -> `FFlagDebugSkyGray`).
+    pub fn lookup(&self, query: &str) -> Option<String> {
+        if self.use_live_known {
+            return default_catalog_lookup(query);
+        }
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let upper = trimmed.to_ascii_uppercase();
+        if is_prefixed_flag_name(trimmed) {
+            self.exact.get(&upper).cloned()
+        } else {
+            self.by_clean.get(&upper).cloned()
+        }
+    }
+}
+
+/// Default catalog lookup against bundled allowlist, built-in toggles, and loaded `known_flags`/offsets.
+/// Uses O(1) lookups with zero `KnownSet` cloning and zero linear scans.
+pub fn default_catalog_lookup(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    CatalogLookup::static_base()
+        .lookup(trimmed)
+        .or_else(|| crate::known_flags::lookup_canonical(trimmed))
+}
+
+/// True when `name` starts with any valid FastFlag prefix (case-insensitive) or `DFlag`.
+pub fn is_prefixed_flag_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    has_valid_prefix_ci(trimmed) || strip_prefix_ci(trimmed, "DFlag").is_some_and(|r| !r.is_empty())
+}
+
+/// True for anything that can be a FastFlag name: a type prefix in any casing (`FFlagX`, `fflagx`),
+/// `DFlagX`, or a bare Roblox-style name starting with a capital letter (FFM keeps some without a prefix).
+/// Cache and metadata keys that slip in through imports (`installed`, `ts`, `schema_version`, `note`) are not flags.
+pub fn looks_like_flag_name(name: &str) -> bool {
+    let t = name.trim();
+    has_valid_prefix_ci(t)
+        || strip_prefix_ci(t, "DFlag").is_some_and(|r| !r.is_empty())
+        || t.starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+/// True when `name` starts with an exact canonical Roblox FastFlag type prefix (`FFlag`, `DFInt`, `SFString`, ...).
 pub fn has_valid_prefix(name: &str) -> bool {
     let trimmed = name.trim();
     VALID_FLAG_PREFIXES.iter().any(|p| trimmed.starts_with(p) && trimmed.len() > p.len())
+}
+
+/// True when `name` starts with any of the 15 valid Roblox FastFlag prefixes in any casing.
+pub fn has_valid_prefix_ci(name: &str) -> bool {
+    let trimmed = name.trim();
+    VALID_FLAG_PREFIXES
+        .iter()
+        .any(|p| strip_prefix_ci(trimmed, p).is_some_and(|rest| !rest.is_empty()))
 }
 
 /// True when `name` (prefixed or bare) matches any of Roblox's FPS-cap flags.
@@ -183,31 +371,104 @@ pub fn is_fps_flag(name: &str) -> bool {
         .any(|f| f.eq_ignore_ascii_case(trimmed) || clean_flag_name(f).eq_ignore_ascii_case(&clean))
 }
 
-/// Strips bogus pasted `DFlag...` prefix while preserving valid Roblox prefixes (`FFlag`, `DFFlag`, etc.).
-pub fn normalize_flag_name(raw: &str) -> String {
+/// Optional catalog lookup function returning canonical flag casing when known.
+pub type FlagLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// Canonicalizes a FastFlag name:
+/// 1. Case-insensitive prefix normalization across all 15 valid prefixes + `DFlag` -> `DFFlag` typo repair.
+/// 2. Full-name canonical casing lookup when prefixed (e.g. `fflagdebugskygray` -> `FFlagDebugSkyGray`).
+/// 3. Suffix lookup in `lookup` when unprefixed (e.g. `DebugSkyGray` -> `FFlagDebugSkyGray`).
+/// 4. Value-type prefix inference (`True`/`False` -> `FFlag`, int -> `FInt`, float -> `FFloat`, else `FString`)
+///    when still unprefixed and `value` is provided.
+pub fn canonicalize_flag_name(
+    raw: &str,
+    value: Option<&str>,
+    lookup: Option<FlagLookup<'_>>,
+) -> CanonicalName {
     let trimmed = raw.trim();
-    if VALID_FLAG_PREFIXES.iter().any(|p| trimmed.starts_with(p)) {
-        return trimmed.to_owned();
+    if trimmed.is_empty() {
+        return CanonicalName { name: String::new(), change: PrefixChange::Unchanged };
     }
-    if let Some(rest) = trimmed.strip_prefix("DFlag") {
-        if !rest.is_empty() {
-            return format!("DFFlag{rest}");
+    for p in VALID_FLAG_PREFIXES {
+        if let Some(rest) = strip_prefix_ci(trimmed, p) {
+            if !rest.is_empty() {
+                let mut candidate = format!("{p}{rest}");
+                if let Some(lkp) = lookup {
+                    if let Some(canon) = lkp(&candidate) {
+                        if canon.eq_ignore_ascii_case(&candidate) {
+                            candidate = canon;
+                        }
+                    }
+                }
+                let change = if candidate == trimmed {
+                    PrefixChange::Unchanged
+                } else if trimmed.starts_with(p) {
+                    PrefixChange::NormalizedCase { from: trimmed.to_owned(), to: candidate.clone() }
+                } else {
+                    PrefixChange::NormalizedPrefix { from: trimmed.to_owned(), to: candidate.clone() }
+                };
+                return CanonicalName { name: candidate, change };
+            }
         }
     }
-    trimmed.to_owned()
+    if let Some(rest) = strip_prefix_ci(trimmed, "DFlag") {
+        if !rest.is_empty() {
+            let mut candidate = format!("DFFlag{rest}");
+            if let Some(lkp) = lookup {
+                if let Some(canon) = lkp(&candidate) {
+                    if canon.eq_ignore_ascii_case(&candidate) {
+                        candidate = canon;
+                    }
+                }
+            }
+            return CanonicalName {
+                name: candidate.clone(),
+                change: PrefixChange::NormalizedPrefix { from: trimmed.to_owned(), to: candidate },
+            };
+        }
+    }
+    if let Some(lkp) = lookup {
+        if let Some(canon) = lkp(trimmed) {
+            if has_valid_prefix(&canon) && clean_flag_name(&canon).eq_ignore_ascii_case(trimmed) {
+                return CanonicalName {
+                    name: canon.clone(),
+                    change: PrefixChange::ResolvedFromCatalog { from: trimmed.to_owned(), to: canon },
+                };
+            }
+        }
+    }
+    if let Some(val) = value {
+        let prefix = infer_prefix_from_value(val);
+        let candidate = format!("{prefix}{trimmed}");
+        return CanonicalName {
+            name: candidate.clone(),
+            change: PrefixChange::InferredFromValue {
+                from: trimmed.to_owned(),
+                to: candidate,
+                prefix,
+            },
+        };
+    }
+    CanonicalName { name: trimmed.to_owned(), change: PrefixChange::Unchanged }
 }
 
-/// Strips a leading valid Roblox FastFlag prefix to get the bare internal name used in memory offsets.
+/// Normalizes prefix casing across all 15 valid Roblox prefixes, fixes `DFlag...` -> `DFFlag...`,
+/// and resolves known bare names (e.g. `DebugSkyGray` -> `FFlagDebugSkyGray`).
+pub fn normalize_flag_name(raw: &str) -> String {
+    canonicalize_flag_name(raw, None, Some(&default_catalog_lookup)).name
+}
+
+/// Strips a leading valid Roblox FastFlag prefix (any casing) to get the bare internal name used in memory offsets.
 pub fn clean_flag_name(raw: &str) -> String {
     let trimmed = raw.trim();
     for p in VALID_FLAG_PREFIXES {
-        if let Some(rest) = trimmed.strip_prefix(p) {
+        if let Some(rest) = strip_prefix_ci(trimmed, p) {
             if !rest.is_empty() {
                 return rest.to_owned();
             }
         }
     }
-    if let Some(rest) = trimmed.strip_prefix("DFlag") {
+    if let Some(rest) = strip_prefix_ci(trimmed, "DFlag") {
         if !rest.is_empty() {
             return rest.to_owned();
         }
@@ -215,11 +476,144 @@ pub fn clean_flag_name(raw: &str) -> String {
     trimmed.to_owned()
 }
 
-/// The user's list -> flags: values stringified Bloxstrap-style, blanks dropped, FPS flags removed.
+// ---- Blank White Screen / Boot Renderer Guard ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RendererRiskKind {
+    /// `FFlagDebugGraphicsPreferOpenGL=True` paired with `FFlagDebugGraphicsDisableDirect3D11=True`.
+    OpenGlWithD3D11Disabled,
+    /// All major renderers explicitly disabled (`PreferD3D11=False`, `PreferVulkan=False`, `PreferOpenGL=False`).
+    AllRenderersDisabled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RendererConflict {
+    pub kind: RendererRiskKind,
+    pub flags: Vec<String>,
+    pub message: String,
+    pub auto_fix: String,
+}
+
+fn parse_bool_val(v: &str) -> Option<bool> {
+    let t = v.trim();
+    if t.eq_ignore_ascii_case("true") || t == "1" {
+        Some(true)
+    } else if t.eq_ignore_ascii_case("false") || t == "0" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn find_flag_bool<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+    clean_target: &str,
+) -> Option<(String, bool)> {
+    let mut found = None;
+    for (name, val) in entries {
+        if clean_flag_name(name).eq_ignore_ascii_case(clean_target) {
+            if let Some(b) = parse_bool_val(val) {
+                found = Some((name.to_owned(), b));
+            }
+        }
+    }
+    found
+}
+
+fn inspect_renderer_entries<'a>(entries: Vec<(&'a str, &'a str)>) -> Vec<RendererConflict> {
+    let prefer_opengl = find_flag_bool(entries.iter().copied(), "DebugGraphicsPreferOpenGL");
+    let disable_d3d11 = find_flag_bool(entries.iter().copied(), "DebugGraphicsDisableDirect3D11");
+    let prefer_d3d11 = find_flag_bool(entries.iter().copied(), "DebugGraphicsPreferD3D11");
+    let prefer_vulkan = find_flag_bool(entries.iter().copied(), "DebugGraphicsPreferVulkan");
+    let prefer_d3d11_fl10 = find_flag_bool(entries.iter().copied(), "DebugGraphicsPreferD3D11FL10");
+
+    let mut conflicts = Vec::new();
+    if let (Some((og_name, true)), Some((dis_name, true))) = (&prefer_opengl, &disable_d3d11) {
+        conflicts.push(RendererConflict {
+            kind: RendererRiskKind::OpenGlWithD3D11Disabled,
+            flags: vec![og_name.clone(), dis_name.clone()],
+            message: format!(
+                "Blank white screen hazard: {og_name}=True paired with {dis_name}=True disables Direct3D 11 and forces OpenGL, causing a blank white viewport on Windows."
+            ),
+            auto_fix: "Auto-override to safe D3D11 (FFlagDebugGraphicsPreferD3D11=True, removing PreferOpenGL and DisableDirect3D11).".into(),
+        });
+    }
+    if let (Some((d3d_name, false)), Some((vk_name, false)), Some((og_name, false))) =
+        (&prefer_d3d11, &prefer_vulkan, &prefer_opengl)
+    {
+        if !matches!(prefer_d3d11_fl10, Some((_, true))) {
+            conflicts.push(RendererConflict {
+                kind: RendererRiskKind::AllRenderersDisabled,
+                flags: vec![d3d_name.clone(), vk_name.clone(), og_name.clone()],
+                message: format!(
+                    "Blank white screen hazard: all renderers are disabled ({d3d_name}=False, {vk_name}=False, {og_name}=False)."
+                ),
+                auto_fix: "Auto-override to safe D3D11 (FFlagDebugGraphicsPreferD3D11=True).".into(),
+            });
+        }
+    }
+    conflicts
+}
+
+/// Detects lethal graphics boot flag combinations that cause blank white viewports on Windows.
+pub fn inspect_boot_renderer_risk(flags: &Flags) -> Vec<RendererConflict> {
+    let entries: Vec<(&str, &str)> = flags.values().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    inspect_renderer_entries(entries)
+}
+
+/// Detects lethal graphics boot flag combinations in an editor/import `(name, value)` list.
+pub fn inspect_list_renderer_risk(list: &[(String, String)]) -> Vec<RendererConflict> {
+    let entries: Vec<(&str, &str)> = list.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    inspect_renderer_entries(entries)
+}
+
+/// True when the user explicitly selected OpenGL in Muttstrap's renderer setting.
+pub fn user_chose_opengl(s: &Settings) -> bool {
+    let is_gl = |v: Option<String>| v.is_some_and(|raw| raw.trim().eq_ignore_ascii_case("opengl"));
+    is_gl(s.get_field(RS, "preferredRenderer"))
+        || is_gl(s.get_field(RS, "renderingMode"))
+        || s.get_str("preferredRenderer", "").trim().eq_ignore_ascii_case("opengl")
+}
+
+/// Auto-overrides conflicting graphics boot flags back to safe D3D11 (`FFlagDebugGraphicsPreferD3D11 = True`,
+/// removing `PreferOpenGL` and `DisableDirect3D11`). Returns warning lines for Console/Editor.
+#[allow(dead_code)]
+pub fn sanitize_boot_renderer_risk(flags: &mut Flags) -> Vec<String> {
+    sanitize_boot_renderer_risk_inner(flags, false)
+}
+
+fn sanitize_boot_renderer_risk_inner(flags: &mut Flags, allow_explicit_opengl: bool) -> Vec<String> {
+    let conflicts = inspect_boot_renderer_risk(flags);
+    if conflicts.is_empty() {
+        return Vec::new();
+    }
+    let mut warnings = Vec::new();
+    let mut override_d3d11 = false;
+    for c in conflicts {
+        if c.kind == RendererRiskKind::OpenGlWithD3D11Disabled && allow_explicit_opengl {
+            continue;
+        }
+        warnings.push(format!("{} {}", c.message, c.auto_fix));
+        override_d3d11 = true;
+    }
+    if override_d3d11 {
+        flags.retain(|_, (name, _)| {
+            let clean = clean_flag_name(name);
+            !clean.eq_ignore_ascii_case("DebugGraphicsPreferOpenGL")
+                && !clean.eq_ignore_ascii_case("DebugGraphicsDisableDirect3D11")
+                && !clean.eq_ignore_ascii_case("DebugGraphicsPreferD3D11")
+        });
+        put(flags, "FFlagDebugGraphicsPreferD3D11", T);
+    }
+    warnings
+}
+
+/// The user's list -> flags: values stringified Bloxstrap-style, blanks dropped, canonical prefixes enforced, FPS flags removed.
 pub fn build_export(text: &str) -> Flags {
     let mut f = Flags::new();
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let Ok(Value::Object(m)) = serde_json::from_str::<Value>(text) else { return f };
+    let catalog = CatalogLookup::current();
     for (k, v) in m {
         let value = match v {
             Value::String(s) => s,
@@ -228,9 +622,12 @@ pub fn build_export(text: &str) -> Flags {
             Value::Bool(false) => F.into(),
             _ => String::new(),
         };
-        let name = normalize_flag_name(&k);
-        if !name.is_empty() && !value.is_empty() && looks_like_flag_name(&name) {
-            put(&mut f, &name, value);
+        if value.is_empty() || !looks_like_flag_name(&k) {
+            continue;
+        }
+        let canon = canonicalize_flag_name(&k, Some(&value), Some(&|q| catalog.lookup(q)));
+        if !canon.name.is_empty() && !is_fps_flag(&canon.name) {
+            put(&mut f, &canon.name, value);
         }
     }
     for n in FPS_FLAGS {
@@ -405,20 +802,29 @@ pub fn compute_with(
     compute_with_ffm(s, user_json, mods, &[], crate::ffm_bridge::FlagMergeMode::Off)
 }
 
-pub fn compute_with_ffm(
+/// Computes the final flag set along with any blank-white-screen renderer guard warnings (pure, zero logging).
+pub fn compute_with_ffm_checked(
     s: &Settings,
     user_json: &str,
     mods: Option<&crate::mods::ModsSettings>,
     ffm_entries: &[crate::ffm_bridge::FfmFlagEntry],
     ffm_mode: crate::ffm_bridge::FlagMergeMode,
-) -> Flags {
+) -> (Flags, Vec<String>) {
+    // "Vanilla / No Flags at All" forces a completely empty `{}` (omitting CHANNEL_PIN too).
+    if s.switch(settings::VANILLA_NO_FLAGS) {
+        return (Flags::new(), Vec::new());
+    }
     let mut f = Flags::new();
     if s.switch(settings::MANAGE_FAST_FLAGS) {
         f = build_export(user_json);
-        // Auto-run Flag Presets (global + current game) sit above the editor list, below page toggles
+        // Auto-execute Flag Presets (global + current game) sit above the editor list, below page toggles
         if !cfg!(test) {
+            let catalog = CatalogLookup::current();
             for (k, v) in crate::auto_presets::active_flags() {
-                put(&mut f, &k, v);
+                let canon = canonicalize_flag_name(&k, Some(&v), Some(&|q| catalog.lookup(q)));
+                if !canon.name.is_empty() && !is_fps_flag(&canon.name) {
+                    put(&mut f, &canon.name, v);
+                }
             }
         }
         f.extend(base_overlay_with(s, mods));
@@ -432,14 +838,24 @@ pub fn compute_with_ffm(
             put(&mut f, name, value);
         }
     }
-    f
+    let warnings = sanitize_boot_renderer_risk_inner(&mut f, user_chose_opengl(s));
+    (f, warnings)
 }
 
-/// Final set for Roblox. Order of precedence: user list < page presets < FFM merge < channel pin.
-/// With "Allow Muttstrap to manage Fast Flags" off, only the channel pin is left.
-pub fn compute(s: &Settings, user_json: &str) -> Flags {
+pub fn compute_with_ffm(
+    s: &Settings,
+    user_json: &str,
+    mods: Option<&crate::mods::ModsSettings>,
+    ffm_entries: &[crate::ffm_bridge::FfmFlagEntry],
+    ffm_mode: crate::ffm_bridge::FlagMergeMode,
+) -> Flags {
+    compute_with_ffm_checked(s, user_json, mods, ffm_entries, ffm_mode).0
+}
+
+/// Final set for Roblox plus any renderer-guard warnings.
+pub fn compute_checked(s: &Settings, user_json: &str) -> (Flags, Vec<String>) {
     if cfg!(test) {
-        compute_with(s, user_json, None)
+        compute_with_ffm_checked(s, user_json, None, &[], crate::ffm_bridge::FlagMergeMode::Off)
     } else {
         let md = crate::mods::load_for_overlay();
         let ffm_mode = if s.switch(settings::FFM_COMPANION) {
@@ -452,7 +868,35 @@ pub fn compute(s: &Settings, user_json: &str) -> Flags {
         } else {
             Vec::new()
         };
-        compute_with_ffm(s, user_json, md.as_ref(), &ffm_entries, ffm_mode)
+        compute_with_ffm_checked(s, user_json, md.as_ref(), &ffm_entries, ffm_mode)
+    }
+}
+
+/// Final set for Roblox. Order of precedence: user list < page presets < FFM merge < channel pin.
+/// With "Allow Muttstrap to manage Fast Flags" off, only the channel pin is left.
+/// With "Vanilla / No Flags at All" on, returns empty `{}` (omitting channel pin too).
+pub fn compute(s: &Settings, user_json: &str) -> Flags {
+    compute_checked(s, user_json).0
+}
+
+/// When `{}` is written while Roblox is already running, reverts live in-memory flags (if Muttstrap is primary)
+/// and logs a clear note that static boot FastFlags require restarting Roblox.
+pub fn handle_empty_flags_if_running(store: &Settings) {
+    if cfg!(test) {
+        return;
+    }
+    if !crate::win::any_running(&[crate::roblox::PLAYER_EXE]) {
+        return;
+    }
+    crate::log::line(
+        "Flags",
+        "Cleared ClientAppSettings.json to {} while Roblox is running — restart Roblox for static boot flags to fully reset.",
+    );
+    if !store.switch(settings::PRIMARY_INJECTOR_FFM) {
+        match crate::live_flags::revert_live_defaults(store) {
+            Ok(n) => crate::log::line("Flags", &format!("Reverted {n} live in-memory FastFlag(s) in running Roblox.")),
+            Err(e) => crate::log::line("Flags", &format!("Live FastFlag revert note: {e}")),
+        }
     }
 }
 
@@ -577,7 +1021,7 @@ mod tests {
         assert_eq!(get("FFlagB"), Some("False"));
         assert_eq!(get("DFIntC"), Some("5"));
         assert_eq!(get("FStringD"), Some("x"));
-        assert_eq!(get("Spaced"), Some("1"));
+        assert_eq!(get("FIntSpaced"), Some("1"), "bare numeric flag infers FInt prefix");
         assert_eq!(get("Empty"), None);
         assert_eq!(get("Nul"), None);
         assert_eq!(get("Arr"), None);
@@ -666,7 +1110,7 @@ mod tests {
         assert!(v.as_object().unwrap().values().all(Value::is_string), "all values are strings");
         let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
         assert!(!keys.iter().any(|k| k == "installed"), "metadata keys are not flags");
-        let a = keys.iter().position(|k| k == "fflagalpha").unwrap();
+        let a = keys.iter().position(|k| k == "FFlagalpha").unwrap();
         let z = keys.iter().position(|k| k == "FFlagZeta").unwrap();
         assert!(a < z, "sorted case-insensitively");
         fs::remove_dir_all(out.parent().unwrap()).ok();
@@ -711,9 +1155,187 @@ mod tests {
             flag_type: "bool".into(),
             enabled: true,
         }];
-        let before = crate::log::utc_snapshot().len();
+        let before = crate::log::thread_log_count();
         let out = compute_with_ffm(&store, "{}", None, &ffm, crate::ffm_bridge::FlagMergeMode::FfmWins);
         assert_eq!(out["FFLAGDEBUGSKYGRAY"].1, "True");
-        assert_eq!(crate::log::utc_snapshot().len(), before, "compute_with_ffm must never emit log lines");
+        assert_eq!(crate::log::thread_log_count(), before, "compute_with_ffm must never emit log lines");
+    }
+
+    #[test]
+    fn all_15_prefixes_normalize_case_insensitively() {
+        let cases = [
+            ("dfstringMyVal", "DFStringMyVal"),
+            ("sfstringMyVal", "SFStringMyVal"),
+            ("sdfflagMyVal", "SDFFlagMyVal"),
+            ("dffloatMyVal", "DFFloatMyVal"),
+            ("sdfintMyVal", "SDFIntMyVal"),
+            ("dfflagMyVal", "DFFlagMyVal"),
+            ("sfflagMyVal", "SFFlagMyVal"),
+            ("fstringMyVal", "FStringMyVal"),
+            ("dfintMyVal", "DFIntMyVal"),
+            ("sfintMyVal", "SFIntMyVal"),
+            ("dflogMyVal", "DFLogMyVal"),
+            ("ffloatMyVal", "FFloatMyVal"),
+            ("fflagMyVal", "FFlagMyVal"),
+            ("fintMyVal", "FIntMyVal"),
+            ("flogMyVal", "FLogMyVal"),
+            ("dflagMyVal", "DFFlagMyVal"),
+            ("fflagdebugskygray", "FFlagDebugSkyGray"),
+        ];
+        assert_eq!(VALID_FLAG_PREFIXES.len(), 15);
+        for (raw, expected) in cases {
+            assert_eq!(normalize_flag_name(raw), expected, "failed normalizing {raw}");
+            assert!(has_valid_prefix(expected), "{expected} must have valid prefix");
+            assert_eq!(clean_flag_name(raw).to_ascii_lowercase(), clean_flag_name(expected).to_ascii_lowercase());
+        }
+    }
+
+    #[test]
+    fn bare_and_lowercase_debugskygray_work_without_gray_sky_toggle() {
+        let (s, p) = settings_with(json!({
+            "forceLiveClientChannelEnabled": false,
+            FFS: { "FFSEnableGraySkyToggle": false }
+        }));
+        // Bare unprefixed DebugSkyGray -> resolved from catalog to FFlagDebugSkyGray
+        let bare = compute(&s, r#"{"DebugSkyGray": "True"}"#);
+        assert_eq!(bare.get("FFLAGDEBUGSKYGRAY").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FFlagDebugSkyGray", "True")));
+
+        // Wrong-case prefixed fflagdebugskygray -> normalized to FFlagDebugSkyGray
+        let lower = compute(&s, r#"{"fflagdebugskygray": "True"}"#);
+        assert_eq!(lower.get("FFLAGDEBUGSKYGRAY").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FFlagDebugSkyGray", "True")));
+
+        // Unknown bare flags infer prefix from value
+        let inferred = compute(
+            &s,
+            r#"{"CustomBool": "True", "CustomInt": "42", "CustomFloat": "1.25", "CustomText": "hello"}"#,
+        );
+        assert_eq!(inferred.get("FFLAGCUSTOMBOOL").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FFlagCustomBool", "True")));
+        assert_eq!(inferred.get("FINTCUSTOMINT").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FIntCustomInt", "42")));
+        assert_eq!(inferred.get("FFLOATCUSTOMFLOAT").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FFloatCustomFloat", "1.25")));
+        assert_eq!(inferred.get("FSTRINGCUSTOMTEXT").map(|(k, v)| (k.as_str(), v.as_str())), Some(("FStringCustomText", "hello")));
+
+        let c_bool = canonicalize_flag_name("CustomBool", Some("True"), None);
+        assert!(matches!(c_bool.change, PrefixChange::InferredFromValue { prefix: "FFlag", .. }));
+        let c_cat = canonicalize_flag_name("DebugSkyGray", Some("True"), Some(&default_catalog_lookup));
+        assert!(matches!(c_cat.change, PrefixChange::ResolvedFromCatalog { .. }));
+        assert_eq!(c_cat.name, "FFlagDebugSkyGray");
+
+        fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn final_boss_m1_renderer_guard_overrides_to_safe_d3d11() {
+        let (s, p) = settings_with(json!({ "forceLiveClientChannelEnabled": false }));
+        // Exact renderer flags from `final boss m1.json` lines 193-196
+        let final_boss_m1_renderer = r#"{
+            "FFlagDebugGraphicsPreferD3D11": "False",
+            "FFlagDebugGraphicsPreferVulkan": "False",
+            "FFlagDebugGraphicsPreferOpenGL": "True",
+            "FFlagDebugGraphicsDisableDirect3D11": "True",
+            "FFlagDebugApplyHSRForTransparentMesh": "True"
+        }"#;
+        let raw_export = build_export(final_boss_m1_renderer);
+        let conflicts = inspect_boot_renderer_risk(&raw_export);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].kind, RendererRiskKind::OpenGlWithD3D11Disabled);
+
+        let mut direct_san = raw_export.clone();
+        let direct_warns = sanitize_boot_renderer_risk(&mut direct_san);
+        assert_eq!(direct_warns.len(), 1);
+        assert_eq!(direct_san.get("FFLAGDEBUGGRAPHICSPREFERD3D11").map(|(_, v)| v.as_str()), Some("True"));
+        assert!(!direct_san.contains_key("FFLAGDEBUGGRAPHICSPREFEROPENGL"));
+        assert!(!direct_san.contains_key("FFLAGDEBUGGRAPHICSDISABLEDIRECT3D11"));
+
+        let (safe, warnings) = compute_checked(&s, final_boss_m1_renderer);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(safe.get("FFLAGDEBUGGRAPHICSPREFERD3D11").map(|(_, v)| v.as_str()), Some("True"));
+        assert!(!safe.contains_key("FFLAGDEBUGGRAPHICSPREFEROPENGL"));
+        assert!(!safe.contains_key("FFLAGDEBUGGRAPHICSDISABLEDIRECT3D11"));
+        assert_eq!(safe.get("FFLAGDEBUGAPPLYHSRFORTRANSPARENTMESH").map(|(_, v)| v.as_str()), Some("True"));
+
+        // All 3 renderers disabled -> also auto-overridden to safe D3D11
+        let all_off = r#"{
+            "FFlagDebugGraphicsPreferD3D11": "False",
+            "FFlagDebugGraphicsPreferVulkan": "False",
+            "FFlagDebugGraphicsPreferOpenGL": "False"
+        }"#;
+        let (safe_all_off, warn_all_off) = compute_checked(&s, all_off);
+        assert_eq!(warn_all_off.len(), 1);
+        assert_eq!(safe_all_off.get("FFLAGDEBUGGRAPHICSPREFERD3D11").map(|(_, v)| v.as_str()), Some("True"));
+
+        // Explicit OpenGL choice in Muttstrap renderer setting is respected
+        let (s_gl, p_gl) = settings_with(json!({
+            "forceLiveClientChannelEnabled": false,
+            RS: { "preferredRenderer": "OpenGL" }
+        }));
+        let (gl_kept, gl_warns) = compute_checked(&s_gl, final_boss_m1_renderer);
+        assert!(gl_warns.is_empty());
+        assert_eq!(gl_kept.get("FFLAGDEBUGGRAPHICSPREFEROPENGL").map(|(_, v)| v.as_str()), Some("True"));
+
+        fs::remove_file(p).ok();
+        fs::remove_file(p_gl).ok();
+    }
+
+    #[test]
+    fn vanilla_no_flags_omits_channel_pin_and_writes_empty_object_over_stale_targets() {
+        let (s, p) = settings_with(json!({
+            "allowManageFastFlags": true,
+            "forceLiveClientChannelEnabled": true,
+            "vanillaNoFlagsLaunch": true,
+            "fpsCounter": true
+        }));
+        let computed = compute(&s, r#"{"FFlagDebugSkyGray":"True"}"#);
+        assert!(computed.is_empty(), "VANILLA_NO_FLAGS must resolve to 0 flags (omitting CHANNEL_PIN too)");
+        let bytes = to_json(&computed);
+        assert_eq!(bytes, b"{}");
+
+        let out = std::env::temp_dir()
+            .join(format!("muttstrap-vanilla-{}", std::process::id()))
+            .join("ClientAppSettings.json");
+        fs::create_dir_all(out.parent().unwrap()).unwrap();
+        fs::write(&out, r#"{"StaleFlag":"True"}"#).unwrap();
+
+        assert_eq!(write_targets_verified(std::slice::from_ref(&out), &bytes).unwrap(), 1);
+        assert_eq!(fs::read_to_string(&out).unwrap(), "{}");
+
+        fs::remove_dir_all(out.parent().unwrap()).ok();
+        fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn normalize_flag_name_2000_times_on_16k_catalog_completes_in_o1_time() {
+        struct StateGuard(Option<crate::known_flags::KnownSet>);
+        impl Drop for StateGuard {
+            fn drop(&mut self) {
+                crate::known_flags::set_for_test(self.0.take());
+            }
+        }
+
+        let mut names: Vec<String> = (0..16_000).map(|i| format!("FFlagBenchKnownFlag{i:05}")).collect();
+        names.push("FFlagDebugSkyGray".into());
+        let prev = crate::known_flags::set_for_test(Some(crate::known_flags::KnownSet::from_names(names)));
+        let _guard = StateGuard(prev);
+
+        assert_eq!(normalize_flag_name("fflagdebugskygray"), "FFlagDebugSkyGray");
+        assert_eq!(normalize_flag_name("DebugSkyGray"), "FFlagDebugSkyGray");
+        assert_eq!(normalize_flag_name("fflagbenchknownflag04321"), "FFlagBenchKnownFlag04321");
+        assert_eq!(normalize_flag_name("BenchKnownFlag04321"), "FFlagBenchKnownFlag04321");
+        assert_eq!(normalize_flag_name("DFFlagBenchKnownFlag04321"), "DFFlagBenchKnownFlag04321");
+
+        let started = std::time::Instant::now();
+        for i in 0..2_000 {
+            let idx = (i * 13) % 16_000;
+            let raw = if i % 2 == 0 {
+                format!("fflagbenchknownflag{idx:05}")
+            } else {
+                format!("BenchKnownFlag{idx:05}")
+            };
+            assert_eq!(normalize_flag_name(&raw), format!("FFlagBenchKnownFlag{idx:05}"));
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "2,000 normalize_flag_name calls took {:?}",
+            started.elapsed()
+        );
     }
 }

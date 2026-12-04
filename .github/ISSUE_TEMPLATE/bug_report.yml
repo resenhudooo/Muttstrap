@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: Muttstrap Version
-      description: Found in the title bar or About tab (e.g. v1.0.0).
-      placeholder: "v1.0.0"
+      description: Found in the title bar or About tab (e.g. v1.1.0).
+      placeholder: "v1.1.0"
     validations:
       required: true
   - type: input
