@@ -4,26 +4,37 @@
 //! directly into a running `RobloxPlayerBeta.exe` process memory behind a strict PID-build alignment
 //! guard (`running_pid_build == offsets.target_build`). On mismatch or missing offsets, falls back
 //! safely to Layer 1 JSON-only without risking corrupted memory writes.
-use crate::fastflags::Flags;
+use crate::fastflags::{self, Flags};
 use crate::offset_discovery::{self, FlagValueType};
 use crate::offset_loader::{self, LoadedOffsets};
 use crate::settings::Settings;
 use crate::win::mem::{self, ProcessHandle};
-use crate::{flag_defaults, log, roblox, win};
+use crate::{flag_defaults, install, known_flags, log, roblox, settings, version_profiles, win};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const LOG_CAT: &str = "LiveFlags";
 const SSO_MAX_BYTES: usize = 15;
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const SETTLE_MIN_FLAGS: usize = 1_500;
+const SETTLE_FULL_TARGET: usize = 8_000;
+const SETTLE_STABLE_WINDOW: Duration = Duration::from_millis(2_200);
+const SETTLE_MAX_WAIT: Duration = Duration::from_secs(24);
+const CLEAN_BOOT_WAIT: Duration = Duration::from_secs(16);
 
 /// Serializes all live discovery, memory apply, and revert operations.
 static LIVE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-/// In-memory loaded offset table (local live discovery or verified remote `FFlags.hpp`).
+/// Serializes full Update -> Hidden Self-Dump pipelines so startup & manual triggers never collide.
+static SYNC_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+/// True while a temporary clean Roblox session is running solely for untouched default capture.
+static CLEAN_DUMP_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// In-memory loaded offset table (strictly local Self-Dumper / disk cache — zero external offset APIs).
 static ACTIVE_OFFSETS: OnceLock<Mutex<Option<LoadedOffsets>>> = OnceLock::new();
 /// Cached lowercase set of known live flag names (bare + full) for FastFlag Editor 3-tier badges.
 static KNOWN_LIVE_NAMES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -32,6 +43,10 @@ static PENDING_LAUNCH_APPLY: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock:
 
 fn live_lock() -> &'static Mutex<()> {
     LIVE_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn sync_lock() -> &'static Mutex<()> {
+    SYNC_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 fn active_offsets() -> &'static Mutex<Option<LoadedOffsets>> {
@@ -231,15 +246,176 @@ pub fn encode_flag_value(flag_type: FlagValueType, raw_value: &str) -> Result<Ve
     }
 }
 
-fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+/// RAII guard restoring `ClientAppSettings.json` files after a temporary clean Self-Dump.
+struct ClientSettingsBackup {
+    entries: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl ClientSettingsBackup {
+    fn capture_and_clear(paths: Vec<PathBuf>) -> Self {
+        let entries: Vec<(PathBuf, Option<Vec<u8>>)> = paths
+            .into_iter()
+            .map(|p| {
+                let prev = fs::read(&p).ok();
+                (p, prev)
+            })
+            .collect();
+        let clean_guard = Self { entries };
+        let paths_ref: Vec<PathBuf> = clean_guard.entries.iter().map(|(p, _)| p.clone()).collect();
+        let _ = fastflags::write_targets(&paths_ref, b"{}");
+        clean_guard
+    }
+}
+
+impl Drop for ClientSettingsBackup {
+    fn drop(&mut self) {
+        for (p, prev) in &self.entries {
+            match prev {
+                Some(bytes) => {
+                    let _ = settings::write_atomic(p, bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+    }
+}
+
+/// RAII guard suppressing live-memory writes during a temporary clean Self-Dump launch.
+struct CleanDumpGuard;
+
+impl CleanDumpGuard {
+    fn enter() -> Self {
+        CLEAN_DUMP_ACTIVE.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for CleanDumpGuard {
+    fn drop(&mut self) {
+        CLEAN_DUMP_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Keeps temporary hidden Roblox windows suppressed on a 40 ms cadence while `discover_offsets` runs.
+struct HiddenWindowKeeper {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl HiddenWindowKeeper {
+    fn start(pids: Arc<Mutex<Vec<u32>>>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                let snap = pids.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                for pid in snap {
+                    win::tiler_win::hide_windows_for_pid(pid);
+                }
+                thread::sleep(Duration::from_millis(40));
+            }
+        });
+        Self { stop, handle: Some(handle) }
+    }
+}
+
+impl Drop for HiddenWindowKeeper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn has_non_empty_client_settings(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| {
+        fs::read(p)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
+            .and_then(|v| v.as_object().map(|m| !m.is_empty()))
+            .unwrap_or(false)
+    })
+}
+
+fn discover_with_settle_for_pid(
+    pid: u32,
+    base: usize,
+    size: usize,
+    build: &str,
+    capture_defaults: bool,
+    abort_if: &dyn Fn() -> bool,
+    on_status: &dyn Fn(&str),
+) -> Option<(LoadedOffsets, usize)> {
+    let proc_r = ProcessHandle::open_read(pid).ok()?;
+    let cancel = AtomicBool::new(false);
+    let deadline = Instant::now() + SETTLE_MAX_WAIT;
+    let mut best_flags: HashMap<String, offset_discovery::DiscoveredFlag> = HashMap::new();
+    let mut best_structs = offset_discovery::StructOffsets::default();
+    let mut last_growth = Instant::now();
+
+    loop {
+        if abort_if() {
+            return None;
+        }
+        if let Some((flags, structs)) =
+            offset_discovery::discover_offsets(&proc_r, base, size, None, Duration::from_secs(12), &cancel, true)
+        {
+            if flags.len() > best_flags.len() && structs.pointer != 0 {
+                best_flags = flags;
+                best_structs = structs;
+                last_growth = Instant::now();
+            }
+        }
+        if abort_if() {
+            return None;
+        }
+        let best_count = best_flags.len();
+        if best_count >= SETTLE_FULL_TARGET && best_structs.pointer != 0 {
+            break;
+        }
+        if best_count >= SETTLE_MIN_FLAGS
+            && best_structs.pointer != 0
+            && last_growth.elapsed() >= SETTLE_STABLE_WINDOW
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        on_status(&format!("Scanning Roblox memory ({best_count} flags found)…"));
+        thread::sleep(Duration::from_millis(450));
+    }
+
+    if best_flags.is_empty() || best_structs.pointer == 0 {
+        return None;
+    }
+
+    on_status(&format!("Capturing types & values ({} flags)…", best_flags.len()));
+    let read_cnt = offset_discovery::read_all_values(&proc_r, base, &mut best_flags);
+    if capture_defaults {
+        let _ = flag_defaults::capture_untouched_for_build(&flag_defaults::default_path(), build, &best_flags);
+    }
+    let loaded = LoadedOffsets {
+        source_id: "live_discovery".into(),
+        target_build: Some(build.to_owned()),
+        generated_at: offset_loader::unix_now(),
+        structs: best_structs,
+        flags: best_flags,
+    };
+    let _ = offset_loader::save_cache(&loaded);
+    set_active_offsets(loaded.clone());
+    let _ = known_flags::adopt_loaded_offsets(&loaded);
+    Some((loaded, read_cnt))
 }
 
 /// Resolves matching offsets for `(pid, running_build)`:
 /// 1. In-memory session cache (if aligned)
 /// 2. Rolling disk cache (`offsets_cache*.json`, if aligned)
-/// 3. Local live memory discovery on `pid` (always aligned to the exact running PID!)
-/// 4. Tiered remote `FFlags.hpp` chain (accepted only if aligned!)
+/// 3. FFM local read-only cache (`offsets_cache*.json`, if aligned)
+/// 4. Local live Self-Dumper on `pid` (always aligned to the exact running PID!)
 fn ensure_aligned_offsets(pid: u32, running_build: &str, base_addr: usize, mod_size: usize) -> Option<LoadedOffsets> {
     if let Some(cur) = active_offsets().lock().unwrap_or_else(|p| p.into_inner()).clone() {
         if builds_align(Some(running_build), cur.target_build.as_deref()) {
@@ -247,8 +423,8 @@ fn ensure_aligned_offsets(pid: u32, running_build: &str, base_addr: usize, mod_s
         }
     }
     if let Some(cached) = offset_loader::find_cached_for_build(running_build) {
-        index_known_names(&cached);
-        *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(cached.clone());
+        set_active_offsets(cached.clone());
+        let _ = known_flags::adopt_loaded_offsets(&cached);
         return Some(cached);
     }
     // Instant local reuse of FFM's read-only offsets_cache*.json if it matches the exact running build.
@@ -258,16 +434,16 @@ fn ensure_aligned_offsets(pid: u32, running_build: &str, base_addr: usize, mod_s
         log::line(
             LOG_CAT,
             &format!(
-                "Reusing {} FFlag offset(s) from FFM local cache for {running_build}.",
+                "Reusing {} FFlag offset(s) from local cache for {running_build}.",
                 ffm_cached.flags.len()
             ),
         );
-        index_known_names(&ffm_cached);
-        *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(ffm_cached.clone());
+        set_active_offsets(ffm_cached.clone());
+        let _ = known_flags::adopt_loaded_offsets(&ffm_cached);
         return Some(ffm_cached);
     }
 
-    // Try local live discovery straight from the running client (works on patch day!).
+    // Local live discovery straight from the running client (works offline on patch day).
     if let Ok(proc_r) = ProcessHandle::open_read(pid) {
         let cancel = AtomicBool::new(false);
         log::line(LOG_CAT, &format!("Running local live FFlag discovery on {running_build} (PID {pid})..."));
@@ -279,13 +455,13 @@ fn ensure_aligned_offsets(pid: u32, running_build: &str, base_addr: usize, mod_s
             let loaded = LoadedOffsets {
                 source_id: "live_discovery".into(),
                 target_build: Some(running_build.to_owned()),
-                generated_at: unix_now(),
+                generated_at: offset_loader::unix_now(),
                 structs,
                 flags,
             };
             let _ = offset_loader::save_cache(&loaded);
-            index_known_names(&loaded);
-            *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(loaded.clone());
+            set_active_offsets(loaded.clone());
+            let _ = known_flags::adopt_loaded_offsets(&loaded);
             log::line(
                 LOG_CAT,
                 &format!(
@@ -296,67 +472,252 @@ fn ensure_aligned_offsets(pid: u32, running_build: &str, base_addr: usize, mod_s
             return Some(loaded);
         }
     }
+    None
+}
 
-    // Fallback: tiered remote FFlags.hpp chain (only accepted if its target_build matches!).
-    if let Some(remote) = offset_loader::fetch_remote_offsets_for_build(Some(running_build)) {
-        index_known_names(&remote);
-        if builds_align(Some(running_build), remote.target_build.as_deref()) {
-            *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(remote.clone());
-            return Some(remote);
+fn load_local_offsets_for_build(build: &str) -> Option<LoadedOffsets> {
+    if let Some(cur) = active_offsets().lock().unwrap_or_else(|p| p.into_inner()).clone() {
+        if builds_align(Some(build), cur.target_build.as_deref()) && !cur.flags.is_empty() {
+            return Some(cur);
         }
+    }
+    if let Some(cached) = offset_loader::find_cached_for_build(build) {
+        set_active_offsets(cached.clone());
+        let _ = known_flags::adopt_loaded_offsets(&cached);
+        return Some(cached);
+    }
+    if let Some(ffm_cached) = crate::ffm_bridge::ffm_dir()
+        .and_then(|d| offset_loader::load_from_ffm_cache_for_build(&d, build))
+    {
+        set_active_offsets(ffm_cached.clone());
+        let _ = known_flags::adopt_loaded_offsets(&ffm_cached);
+        return Some(ffm_cached);
     }
     None
 }
 
-/// Runs on-demand offset discovery (or remote refresh when Roblox is closed) from Console.
-pub fn discover_live_now() -> Result<String, String> {
-    let _guard = live_lock().lock().unwrap_or_else(|p| p.into_inner());
-    let pids = prioritized_player_pids();
-    if let Some(pid) = pids.into_iter().next() {
+/// Checks active profile channel, installs/updates Roblox first if closed & outdated, then ensures
+/// matching local Self-Dumper offsets exist (running a hidden clean temporary Roblox session when closed).
+/// When `force_redump` is true, re-extracts fresh offsets even if a cache for the active build already exists.
+pub fn sync_update_and_self_dump(
+    store: &Settings,
+    force_redump: bool,
+    on_status: &dyn Fn(&str),
+) -> Result<String, String> {
+    if cfg!(test) {
+        return Ok("Self-Dumper skipped in test build.".into());
+    }
+    let _sync = sync_lock().lock().unwrap_or_else(|p| p.into_inner());
+    let app_dir = settings::app_dir();
+    let state_path = version_profiles::state_path(&app_dir);
+    let mut profiles_state = version_profiles::ProfilesState::load(&state_path);
+    profiles_state.ensure_builtin();
+    let force_live = store.switch(settings::FORCE_LIVE_CHANNEL);
+    let profile = profiles_state.resolve_profile(None)?.clone();
+    let channel = if force_live {
+        "LIVE".to_owned()
+    } else {
+        install::normalize_channel(&profile.channel)
+    };
+
+    // Branch 1: Roblox is already running -> NEVER interrupt active game; scan running session read-only.
+    let running = prioritized_player_pids();
+    if let Some(pid) = running.into_iter().next() {
+        on_status("Roblox is running — inspecting active session…");
         let build = mem::extract_build_version_from_pid(pid)
             .ok_or_else(|| format!("Could not resolve Roblox build version for PID {pid}"))?;
         let (base, size) = mem::module_info(pid, roblox::PLAYER_EXE)
             .ok_or_else(|| format!("Could not read module base for PID {pid}"))?;
-        let proc_r = ProcessHandle::open_read(pid)?;
-        let cancel = AtomicBool::new(false);
-        if let Some((mut flags, structs)) =
-            offset_discovery::discover_offsets(&proc_r, base, size, None, DISCOVERY_TIMEOUT, &cancel, true)
-        {
-            let defaults_read = offset_discovery::read_all_values(&proc_r, base, &mut flags);
-            let _ = flag_defaults::capture_untouched_for_build(&flag_defaults::default_path(), &build, &flags);
-            let count = flags.len();
-            let loaded = LoadedOffsets {
-                source_id: "live_discovery".into(),
-                target_build: Some(build.clone()),
-                generated_at: unix_now(),
-                structs,
-                flags,
-            };
-            let _ = offset_loader::save_cache(&loaded);
-            index_known_names(&loaded);
-            *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(loaded);
-            return Ok(format!(
-                "Discovered {count} live FFlags ({defaults_read} defaults captured) for {build}."
-            ));
+        let latest = profile
+            .pinned_version_guid
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| install::latest_version_for_channel(&channel));
+        let update_note = latest
+            .as_deref()
+            .filter(|lv| !lv.eq_ignore_ascii_case(&build))
+            .map(|lv| format!(" (Update {lv} queued until Roblox closes)"))
+            .unwrap_or_default();
+
+        if !force_redump {
+            if let Some(cached) = load_local_offsets_for_build(&build) {
+                let msg = format!(
+                    "Self-Dumper ready: {} offsets for {}{}",
+                    cached.flags.len(),
+                    build,
+                    update_note
+                );
+                return Ok(msg);
+            }
         }
-        return Err(format!("Local live discovery did not find the FFlag map in {build}."));
+        on_status(&format!("Self-Dumping running Roblox ({build})…"));
+        let proc_exe = win::process_image(pid);
+        let capture_defaults = !has_non_empty_client_settings(&fastflags::targets(proc_exe.as_deref()));
+        let (loaded, read_cnt) =
+            discover_with_settle_for_pid(pid, base, size, &build, capture_defaults, &|| false, on_status)
+                .ok_or_else(|| format!("Self-Dumper could not locate FFlagList in running {build}."))?;
+        let msg = format!(
+            "Self-Dumped {} FFlags ({read_cnt} values) for {}{}.",
+            loaded.flags.len(),
+            build,
+            update_note
+        );
+        log::line(LOG_CAT, &msg);
+        return Ok(msg);
     }
 
-    // Roblox closed -> refresh remote catalog
-    if let Some(remote) = offset_loader::fetch_remote_offsets() {
-        let count = remote.flags.len();
-        let ver = remote.target_build.clone().unwrap_or_else(|| "untagged".into());
-        let src = remote.source_id.clone();
-        index_known_names(&remote);
-        *active_offsets().lock().unwrap_or_else(|p| p.into_inner()) = Some(remote);
-        Ok(format!("Fetched {count} offsets from {src} (target {ver})."))
+    // Branch 2: Roblox is closed -> install/update first on tracked channel, then hidden clean Self-Dump if uncached.
+    on_status(&format!("Checking Roblox ({channel}) for updates…"));
+    let root = roblox::versions_root().ok_or("LOCALAPPDATA is not set")?;
+    let parked = version_profiles::parked_root().ok_or("LOCALAPPDATA is not set")?;
+    let plan = install::plan_for_profile(&root, &parked, &mut profiles_state, None, force_live)?;
+    let _ = profiles_state.save(&state_path);
+
+    let exe = if plan.needs_install {
+        let cancel = AtomicBool::new(false);
+        crate::bg_update::wait_if_running(&cancel, &|p| {
+            if !p.message.is_empty() {
+                on_status(&p.message);
+            }
+        });
+        log::line(
+            LOG_CAT,
+            &format!("Installing Roblox ({}) {} before Self-Dumping FastFlags...", plan.channel, plan.version),
+        );
+        on_status(&format!("Updating Roblox ({}) before dumping flags…", plan.channel));
+        let installed_exe = install::ensure_with_progress(&plan, &cancel, &|p| {
+            if p.fraction > 0.0 {
+                on_status(&format!("Updating Roblox ({:.0}%)…", p.fraction * 100.0));
+            } else if !p.message.is_empty() {
+                on_status(&p.message);
+            }
+        })?;
+        if let Some(p) = profiles_state.find_profile_mut(&profile.id) {
+            p.installed_version_guid = Some(plan.version.clone());
+            let _ = profiles_state.save(&state_path);
+        }
+        installed_exe
     } else {
-        Err("Roblox is not running and all remote offset sources were unreachable.".into())
+        plan.dir.join(roblox::PLAYER_EXE)
+    };
+
+    if !exe.is_file() {
+        return Err("Installed RobloxPlayerBeta.exe was not found.".into());
     }
+
+    if !force_redump {
+        if let Some(cached) = load_local_offsets_for_build(&plan.version) {
+            return Ok(format!(
+                "Self-Dumper ready: {} offsets for {}.",
+                cached.flags.len(),
+                plan.version
+            ));
+        }
+    }
+
+    // Re-check before mutating ClientAppSettings.json: if the user launched Roblox while we updated,
+    // never touch their ClientAppSettings.json or spawn a competing hidden session.
+    let before_pids: HashSet<u32> = win::pids_named(&[roblox::PLAYER_EXE]).into_iter().collect();
+    if !before_pids.is_empty() {
+        return Err("Roblox opened during update — skipped hidden Self-Dump to avoid interrupting your game.".into());
+    }
+
+    // Launch a clean temporary hidden Roblox session to extract offsets & authentic shipped defaults.
+    on_status(&format!("Launching clean Roblox (hidden) to Self-Dump {}…", plan.version));
+    let pre_launch_pid = roblox::last_launched_pid();
+    let _clean_guard = CleanDumpGuard::enter();
+    let _cfg_backup = ClientSettingsBackup::capture_and_clear(fastflags::targets(Some(&exe)));
+
+    let spawn_pid = win::tiler_win::spawn_hidden_gui(&exe, &["-app"], &plan.dir)
+        .map_err(|e| format!("Could not launch hidden Roblox for Self-Dump: {e}"))?;
+
+    let temp_pids = Arc::new(Mutex::new(vec![spawn_pid]));
+    let _window_keeper = HiddenWindowKeeper::start(temp_pids.clone());
+    let mut target: Option<(u32, usize, usize, String)> = None;
+    let boot_deadline = Instant::now() + CLEAN_BOOT_WAIT;
+    let user_launched = || roblox::last_launched_pid() != pre_launch_pid;
+
+    while Instant::now() < boot_deadline {
+        if user_launched() {
+            break;
+        }
+        let current_pids = win::pids_named(&[roblox::PLAYER_EXE]);
+        let user_pid = roblox::last_launched_pid();
+        {
+            let mut g = temp_pids.lock().unwrap_or_else(|p| p.into_inner());
+            for pid in &current_pids {
+                if !before_pids.contains(pid) && Some(*pid) != user_pid && !g.contains(pid) {
+                    g.push(*pid);
+                }
+            }
+            for &pid in g.iter().rev() {
+                if let (Some((base, size)), Some(bver)) = (
+                    mem::module_info(pid, roblox::PLAYER_EXE),
+                    mem::extract_build_version_from_pid(pid),
+                ) {
+                    target = Some((pid, base, size, bver));
+                    break;
+                }
+            }
+        }
+        if target.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+
+    let result = if user_launched() {
+        Err("Cancelled hidden Self-Dump because Roblox was launched.".into())
+    } else if let Some((tpid, base, size, _bver)) = target {
+        discover_with_settle_for_pid(tpid, base, size, &plan.version, true, &user_launched, on_status)
+            .ok_or_else(|| format!("Self-Dumper could not find FFlagList in {}.", plan.version))
+    } else {
+        Err("Timed out waiting for hidden Roblox session to initialize FFlagList.".into())
+    };
+
+    // Stop window keeper and clean up temporary hidden Roblox process(es) BEFORE dropping _cfg_backup!
+    drop(_window_keeper);
+    let kill_list = temp_pids.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let user_pid_now = roblox::last_launched_pid();
+    for pid in kill_list {
+        if Some(pid) != user_pid_now {
+            win::kill_pid(pid);
+        }
+    }
+    drop(_cfg_backup);
+    drop(_clean_guard);
+
+    let (loaded, read_cnt) = result?;
+    let msg = format!(
+        "Self-Dumped {} FFlags ({read_cnt} defaults captured) for {}.",
+        loaded.flags.len(),
+        plan.version
+    );
+    log::line(LOG_CAT, &msg);
+    Ok(msg)
+}
+
+/// On-demand entrypoint used by Console (`DISCOVER OFFSETS`) and Editor Refresh.
+pub fn discover_live_with_store(store: &Settings, on_status: &dyn Fn(&str)) -> Result<String, String> {
+    sync_update_and_self_dump(store, true, on_status)
+}
+
+/// Runs on-demand Self-Dumper discovery (live attach when Roblox is open, or update -> clean hidden launch when closed).
+#[allow(dead_code)]
+pub fn discover_live_now() -> Result<String, String> {
+    let store = Settings::open(settings::Settings::default_path());
+    sync_update_and_self_dump(&store, true, &|_| {})
 }
 
 /// Applies `flags` into every running `RobloxPlayerBeta.exe` whose build strictly aligns with loaded offsets.
 pub fn apply_live_to_running(store: &Settings, flags: &Flags) -> LiveApplyReport {
+    if CLEAN_DUMP_ACTIVE.load(Ordering::SeqCst) {
+        return LiveApplyReport {
+            message: "Clean Self-Dump active — skipping live memory writes.".into(),
+            ..Default::default()
+        };
+    }
     let ffm_st = crate::ffm_bridge::status(store);
     if crate::ffm_bridge::should_yield_live_memory(store, &ffm_st) {
         let mode = if ffm_st.settings.enforcement_mode.is_empty() {
@@ -458,6 +819,9 @@ pub fn apply_live_to_running(store: &Settings, flags: &Flags) -> LiveApplyReport
 /// Restores untouched Roblox shipped defaults from `flag_defaults.json` (or FFM's read-only v2 defaults)
 /// into running Roblox memory. Yields cleanly when FFM Companion Mode owns live memory.
 pub fn revert_live_defaults(store: &Settings) -> Result<usize, String> {
+    if CLEAN_DUMP_ACTIVE.load(Ordering::SeqCst) {
+        return Err("Clean Self-Dump active — waiting before reverting defaults.".into());
+    }
     let ffm_st = crate::ffm_bridge::status(store);
     if crate::ffm_bridge::should_yield_live_memory(store, &ffm_st) {
         let msg = "FFM active — yielding live memory revert to FFM.";
@@ -962,5 +1326,28 @@ mod tests {
 
         fill_inferred_flag_types(&mut flags);
         assert_eq!(flags["DebugDisplayFPS"].flag_type, FlagValueType::Bool);
+    }
+
+    #[test]
+    fn clean_dump_backup_and_guard_restore_clientapp_settings() {
+        let dir = std::env::temp_dir().join(format!("muttstrap-cs-bak-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("existing.json");
+        let missing = dir.join("missing.json");
+        fs::write(&existing, br#"{"FFlagTest":"True"}"#).unwrap();
+
+        {
+            let _guard = CleanDumpGuard::enter();
+            assert!(CLEAN_DUMP_ACTIVE.load(Ordering::SeqCst));
+            let _bak = ClientSettingsBackup::capture_and_clear(vec![existing.clone(), missing.clone()]);
+            assert_eq!(fs::read(&existing).unwrap(), b"{}");
+            assert_eq!(fs::read(&missing).unwrap(), b"{}");
+        }
+
+        assert!(!CLEAN_DUMP_ACTIVE.load(Ordering::SeqCst));
+        assert_eq!(fs::read(&existing).unwrap(), br#"{"FFlagTest":"True"}"#);
+        assert!(!missing.exists(), "initially absent file must be removed on drop");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

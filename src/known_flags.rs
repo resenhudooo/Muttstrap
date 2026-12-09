@@ -1,11 +1,11 @@
-//! Available FastFlag catalog powered by FFM's exact 4-tier offset/flag API chain (`offset_loader`),
+//! Available FastFlag catalog powered by Muttstrap's local Self-Dumper (`offset_loader` / `offset_discovery`),
 //! bundled offline baseline (`assets/allowlist.json`), Layer-2 Live Memory offset lookup, and
 //! FlagEditor conflict inspector.
 use crate::fastflags::{self, Flags};
 use crate::mods::ModsSettings;
 use crate::offset_loader::{self, LoadedOffsets};
 use crate::settings::{self, Settings};
-use crate::{live_flags, AppWindow, FlagEditor};
+use crate::{live_flags, AppWindow, ConsoleBridge, FlagEditor};
 use serde::{Deserialize, Serialize};
 use slint::ComponentHandle;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -35,9 +35,9 @@ pub struct KnownSet {
     by_clean_upper: HashMap<String, String>,
     /// Uppercase fast membership (both prefixed full names and bare clean names)
     upper: HashSet<String>,
-    /// Roblox build version reported by the flag/offset API (e.g. "version-2c6fd5e09aaf4cfa")
+    /// Roblox build version reported by the Self-Dumper catalog (e.g. "version-2c6fd5e09aaf4cfa")
     target_build: Option<String>,
-    /// Upstream source identifier (e.g. "imtheo_dev_http", "ffm_cache")
+    /// Local source identifier (e.g. "live_discovery", "ffm_cache")
     source_id: String,
 }
 
@@ -171,7 +171,7 @@ pub enum FlagBadge {
     Known,
     /// Real flag, but not allowlisted: Roblox ignores it in the file, only the Live option applies it.
     LiveMemory,
-    /// Not found in loaded flag APIs or live offsets.
+    /// Not found in local Self-Dumper catalog or allowlist.
     Unknown,
     Unloaded,
 }
@@ -222,7 +222,7 @@ impl FlagInspection {
             Some((src, val)) if val == "<cleared>" => format!("Cleared by {}", src.label()),
             Some((src, val)) => format!("Overridden by {} ({val})", src.label()),
             None if self.badge == FlagBadge::LiveMemory => "Roblox ignores this flag in the file; only the Live option applies it".into(),
-            None if self.badge == FlagBadge::Unknown => "Not found in loaded flag APIs".into(),
+            None if self.badge == FlagBadge::Unknown => "Not found in Self-Dumper catalog or allowlist".into(),
             None => String::new(),
         }
     }
@@ -244,7 +244,6 @@ pub fn bundled_baseline() -> &'static KnownSet {
 }
 
 static STATE: Mutex<Option<KnownSet>> = Mutex::new(None);
-static FETCH_STARTED: OnceLock<()> = OnceLock::new();
 
 pub fn cache_path() -> PathBuf {
     settings::app_dir().join("known-flags-cache.json")
@@ -359,41 +358,52 @@ pub fn inspect_conflicts_with_live(
         .collect()
 }
 
-fn fetch_remote() -> Result<KnownSet, String> {
-    let loaded = offset_loader::fetch_remote_offsets()
-        .or_else(|| crate::ffm_bridge::ffm_dir().and_then(|d| offset_loader::load_latest_from_ffm_cache(&d)))
-        .ok_or_else(|| "All FFM flag API sources were unreachable".to_owned())?;
-    let set = KnownSet::from_loaded_offsets(&loaded);
-    if set.is_empty() {
-        return Err("Flag API returned 0 flags".into());
+/// Adopts freshly dumped/loaded offsets into `known_flags` and saves `known-flags-cache.json`.
+pub fn adopt_loaded_offsets(loaded: &LoadedOffsets) -> KnownSet {
+    let set = KnownSet::from_loaded_offsets(loaded);
+    if !set.is_empty() {
+        let _ = save_cache(&cache_path(), &set);
+        *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(set.clone());
     }
-    live_flags::set_active_offsets(loaded);
-    Ok(set)
+    set
 }
 
-fn refresh_async(weak: slint::Weak<AppWindow>, store: Arc<Settings>) {
-    std::thread::spawn(move || match fetch_remote() {
-        Ok(set) => {
-            let _ = save_cache(&cache_path(), &set);
-            let status = set.format_loaded_status();
-            *STATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(set);
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                crate::flag_editor::refresh_rows(&app, &store);
-                app.global::<FlagEditor>().set_inspector_status(status.into());
+fn refresh_via_self_dumper(weak: slint::Weak<AppWindow>, store: Arc<Settings>) {
+    std::thread::spawn(move || {
+        let weak_prog = weak.clone();
+        let on_status = move |msg: &str| {
+            let m = msg.to_owned();
+            let _ = weak_prog.upgrade_in_event_loop(move |app| {
+                app.global::<FlagEditor>().set_inspector_status(m.clone().into());
+                app.global::<ConsoleBridge>().set_live_engine_status(m.clone().into());
+                app.set_status(m.into());
             });
-        }
-        Err(e) => {
-            crate::log::line("Flags", &format!("Flag API refresh failed: {e}"));
-            let _ = weak.upgrade_in_event_loop(move |app| {
-                app.global::<FlagEditor>()
-                    .set_inspector_status(format!("Flag refresh failed: {e}").into());
-            });
-        }
+        };
+        let res = live_flags::sync_update_and_self_dump(&store, true, &on_status);
+        let _ = weak.upgrade_in_event_loop(move |app| {
+            crate::flag_editor::refresh_rows(&app, &store);
+            app.global::<ConsoleBridge>()
+                .set_live_engine_status(live_flags::status_summary().into());
+            app.set_status("Ready".into());
+            match res {
+                Ok(msg) => {
+                    let status = snapshot()
+                        .map(|s| s.format_loaded_status())
+                        .unwrap_or(msg);
+                    app.global::<FlagEditor>().set_inspector_status(status.into());
+                }
+                Err(e) => {
+                    crate::log::line("Flags", &format!("Self-Dumper refresh failed: {e}"));
+                    app.global::<FlagEditor>()
+                        .set_inspector_status(format!("Self-Dump warn: {e}").into());
+                }
+            }
+        });
     });
 }
 
-/// Loads cached available flags synchronously (from Muttstrap cache, offsets cache, or FFM cache)
-/// and kicks off one background refresh per session using FFM's exact flag API chain.
+/// Loads cached available flags synchronously from Muttstrap's local Self-Dumper / disk caches.
+/// Zero external offset APIs are ever contacted.
 /// Most rows the flag browser shows at once (typing more narrows the list).
 const BROWSE_LIMIT: usize = 300;
 
@@ -453,15 +463,9 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
     app.global::<FlagEditor>().on_refresh_known_flags(move || {
         let Some(app) = weak.upgrade() else { return };
         app.global::<FlagEditor>()
-            .set_inspector_status("Refreshing available flags from FFM APIs...".into());
-        refresh_async(app.as_weak(), store_c.clone());
+            .set_inspector_status("Checking Roblox & starting Self-Dumper…".into());
+        refresh_via_self_dumper(app.as_weak(), store_c.clone());
     });
-
-    if !cfg!(test) && std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() {
-        let weak = app.as_weak();
-        let store_c = store.clone();
-        FETCH_STARTED.get_or_init(|| refresh_async(weak, store_c));
-    }
 }
 
 #[cfg(test)]
@@ -514,7 +518,7 @@ mod tests {
             },
         );
         let loaded = LoadedOffsets {
-            source_id: "imtheo_dev_http".into(),
+            source_id: "live_discovery".into(),
             target_build: Some("version-2c6fd5e09aaf4cfa".into()),
             generated_at: 1730000000,
             structs: StructOffsets { pointer: 0x6543210, to_flag: 0x38, to_value: 0x40 },
@@ -523,7 +527,7 @@ mod tests {
         let set = KnownSet::from_loaded_offsets(&loaded);
         assert_eq!(set.len(), 3);
         assert_eq!(set.target_build(), Some("version-2c6fd5e09aaf4cfa"));
-        assert_eq!(set.source_id(), "imtheo_dev_http");
+        assert_eq!(set.source_id(), "live_discovery");
         assert!(set.is_known("fflagdebugdisplayfps"));
         assert!(set.is_known("DebugDisplayFPS"), "must also match bare clean flag name");
         assert!(!set.is_known("FFlagDoesNotExist"));
@@ -540,7 +544,7 @@ mod tests {
         let reloaded = load_from_cache(&cache).unwrap();
         assert_eq!(reloaded.len(), 3);
         assert_eq!(reloaded.target_build(), Some("version-2c6fd5e09aaf4cfa"));
-        assert_eq!(reloaded.source_id(), "imtheo_dev_http");
+        assert_eq!(reloaded.source_id(), "live_discovery");
         assert!(reloaded.is_known("FStringTest"));
         assert!(reloaded.is_known("Test"));
         fs::remove_dir_all(&dir).ok();

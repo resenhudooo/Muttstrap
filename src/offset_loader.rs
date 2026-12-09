@@ -1,87 +1,16 @@
-//! Multi-source remote `FFlags.hpp` offset loader, captive-portal validator, Format A/B parser,
-//! rolling per-build disk cache, and `.hpp`/`.json`/`.txt` exporter.
+//! Local Self-Dumper JSON cache loader, rolling per-build history, optional FFM local cache
+//! reader, and `.hpp`/`.json`/`.txt` exporter.
 use crate::offset_discovery::{DiscoveredFlag, FlagValueType, StructOffsets, RVA_MAX, RVA_MIN};
-use crate::{http, log, settings};
+use crate::{log, settings};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const LOG_CAT: &str = "Offsets";
-const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
 const MIN_VALID_FLAGS: usize = 500;
-const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const HISTORY_KEEP: usize = 3;
-
-/// Multi-tier remote `FFlags.hpp` offset chain with local fallback mirror.
-/// Mirror endpoints under `4anti/Roblox-Offsets-ALL/main/endpoints/` require sibling `meta.json`
-/// `"verified": true` (bypassable via `FFM_TRUST_MIRROR=1`).
-pub const REMOTE_SOURCES: [(&str, &str); 10] = [
-    ("imtheo_dev", "https://dev.imtheo.lol/Offsets/FFlags.hpp"),
-    ("imtheo_stable", "https://offsets.imtheo.lol/FFlags.hpp"),
-    (
-        "mirror_imtheo",
-        "https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/imtheo/FFlags.hpp",
-    ),
-    (
-        "souloveryall",
-        "https://raw.githubusercontent.com/souloveryall/offsets.hpp/main/Offsets.hpp",
-    ),
-    (
-        "ntrvm",
-        "https://raw.githubusercontent.com/NtReadVirtualMemory/Roblox-Offsets-Website/main/FFlags.hpp",
-    ),
-    ("workers_dev", "https://offsets.ntgetwritewatch.workers.dev/FFlags.hpp"),
-    (
-        "mirror_souloveryall",
-        "https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/souloveryall/Offsets.hpp",
-    ),
-    (
-        "mirror_ntrvm",
-        "https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/ntreadvirtualmemory/FFlags.hpp",
-    ),
-    (
-        "mirror_workers_dev",
-        "https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/workers-dev/FFlags.hpp",
-    ),
-    (
-        "ffm_fallback",
-        "https://raw.githubusercontent.com/4anti/Roblox-Fastflag-Manager/main/data/FFlags.hpp",
-    ),
-];
-
-/// Returns the sibling `meta.json` URL for `4anti/Roblox-Offsets-ALL` mirror endpoints, or `None`.
-pub fn mirror_meta_url(url: &str) -> Option<String> {
-    if !url.contains("/4anti/Roblox-Offsets-ALL/main/endpoints/") {
-        return None;
-    }
-    let slash = url.rfind('/')?;
-    Some(format!("{}/meta.json", &url[..slash]))
-}
-
-/// Checks whether a mirror `meta.json` body explicitly marks `"verified": true`.
-pub fn parse_mirror_meta_verified(json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(json)
-        .ok()
-        .and_then(|v| v.get("verified")?.as_bool())
-        == Some(true)
-}
-
-fn mirror_meta_verified(url: &str) -> bool {
-    let Some(meta_url) = mirror_meta_url(url) else {
-        return true;
-    };
-    if std::env::var("FFM_TRUST_MIRROR").ok().as_deref() == Some("1") {
-        return true;
-    }
-    let body = fetch_via_ureq(&meta_url).or_else(|| fetch_via_curl(&meta_url));
-    body.as_deref().is_some_and(parse_mirror_meta_verified)
-}
 
 #[derive(Clone, Debug)]
 pub struct LoadedOffsets {
@@ -110,183 +39,8 @@ fn history_cache_path(idx: usize) -> PathBuf {
     settings::app_dir().join(format!("offsets_cache_v{idx}.json"))
 }
 
-fn unix_now() -> u64 {
+pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
-/// Extracts `ClientVersion = "version-..."`, `// Roblox Version: version-...`, or any header
-/// `version-<hex>` build GUID from the top of an `FFlags.hpp` body.
-pub fn extract_target_build(body: &str) -> Option<String> {
-    for line in body.lines().take(120) {
-        if let Some((_, rest)) = line.split_once("ClientVersion") {
-            if let Some((_, q)) = rest.split_once('"') {
-                if let Some((ver, _)) = q.split_once('"') {
-                    let v = ver.trim();
-                    if crate::install::is_valid_version_guid(v) {
-                        return Some(v.to_owned());
-                    }
-                }
-            }
-        }
-        if let Some((_, rest)) = line.split_once("Roblox Version") {
-            for tok in rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
-                if tok.starts_with("version-") && crate::install::is_valid_version_guid(tok) {
-                    return Some(tok.to_owned());
-                }
-            }
-        }
-        for tok in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
-            if tok.starts_with("version-") && crate::install::is_valid_version_guid(tok) {
-                return Some(tok.to_owned());
-            }
-        }
-    }
-    None
-}
-
-/// Parses one `uintptr_t NAME = 0xHEX;` declaration (supports optional `inline constexpr`).
-fn parse_uintptr_decl(line: &str) -> Option<(&str, usize)> {
-    let trimmed = line.split("//").next().unwrap_or(line).trim();
-    let idx = trimmed.find("uintptr_t")?;
-    let after_type = trimmed[idx + "uintptr_t".len()..].trim_start();
-    let (ident_raw, rhs) = after_type.split_once('=')?;
-    let ident = ident_raw.trim();
-    if ident.is_empty()
-        || ident.len() > 128
-        || !(ident.as_bytes()[0].is_ascii_alphabetic() || ident.as_bytes()[0] == b'_')
-        || !ident.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        return None;
-    }
-    let hex_part = rhs.trim().trim_end_matches(';').trim();
-    let hex_digits = hex_part.strip_prefix("0x").or_else(|| hex_part.strip_prefix("0X"))?;
-    if hex_digits.is_empty() || hex_digits.len() > 8 {
-        return None;
-    }
-    let val = usize::from_str_radix(hex_digits, 16).ok()?;
-    Some((ident, val))
-}
-
-/// Parsed `FFlags.hpp` output: `(flags_by_name, struct_offsets, target_build)`.
-pub type ParsedHpp = (HashMap<String, DiscoveredFlag>, StructOffsets, Option<String>);
-
-/// Parses both Format A (`namespace FFlagList { Pointer/ToFlag/ToValue }`) and Format B
-/// (`namespace FFlagOffsets { FFlagList/ValueGetSet/FlagToValue }`) `FFlags.hpp` files safely.
-pub fn parse_hpp(body: &str, min_valid_flags: usize) -> Result<ParsedHpp, String> {
-    if body.len() > MAX_BODY_BYTES {
-        return Err("FFlags.hpp exceeds 5 MB safety cap".into());
-    }
-    // Reject obvious HTML error / captive-portal pages immediately.
-    let head = body.trim_start();
-    if head.starts_with('<') && (head.contains("<html") || head.contains("<HTML") || head.contains("<!DOCTYPE")) {
-        return Err("Rejected HTML / captive-portal response".into());
-    }
-
-    let target_build = extract_target_build(body);
-    let mut structs = StructOffsets::default();
-    let mut flags: HashMap<String, DiscoveredFlag> = HashMap::new();
-
-    let mut in_fflag_list_ns = false;
-    let mut in_fflag_offsets_ns = false;
-    let mut ns_depth = 0i32;
-
-    for raw_line in body.lines() {
-        let code = raw_line.split("//").next().unwrap_or(raw_line).trim();
-        if code.is_empty() {
-            continue;
-        }
-        if code.contains("namespace") && code.contains("FFlagList") {
-            in_fflag_list_ns = true;
-            ns_depth = code.matches('{').count() as i32 - code.matches('}').count() as i32;
-            continue;
-        }
-        if code.contains("namespace")
-            && (code.contains("FFlagOffsets") || code.contains("FFlags"))
-            && !in_fflag_list_ns
-        {
-            in_fflag_offsets_ns = true;
-            ns_depth = code.matches('{').count() as i32 - code.matches('}').count() as i32;
-            continue;
-        }
-
-        if let Some((ident, val)) = parse_uintptr_decl(code) {
-            if in_fflag_list_ns {
-                match ident {
-                    "Pointer" if (RVA_MIN..=RVA_MAX).contains(&val) => structs.pointer = val,
-                    "ToFlag" => structs.to_flag = val,
-                    "ToValue" => structs.to_value = val,
-                    _ => {}
-                }
-            } else if in_fflag_offsets_ns
-                && matches!(ident, "FFlagList" | "Pointer" | "ValueGetSet" | "ToFlag" | "FlagToValue" | "ToValue")
-            {
-                match ident {
-                    "FFlagList" | "Pointer" if (RVA_MIN..=RVA_MAX).contains(&val) => structs.pointer = val,
-                    "ValueGetSet" | "ToFlag" => structs.to_flag = val,
-                    "FlagToValue" | "ToValue" => structs.to_value = val,
-                    _ => {}
-                }
-            } else if (RVA_MIN..=RVA_MAX).contains(&val) {
-                let clean = crate::fastflags::clean_flag_name(ident);
-                flags.entry(clean).or_insert_with(|| DiscoveredFlag {
-                    rva: val,
-                    flag_type: FlagValueType::from_name(ident),
-                    full_name: ident.to_owned(),
-                    value: None,
-                });
-            }
-        }
-
-        if in_fflag_list_ns || in_fflag_offsets_ns {
-            ns_depth += code.matches('{').count() as i32;
-            ns_depth -= code.matches('}').count() as i32;
-            if ns_depth <= 0 {
-                in_fflag_list_ns = false;
-                in_fflag_offsets_ns = false;
-            }
-        }
-    }
-
-    if flags.len() < min_valid_flags {
-        return Err(format!(
-            "Parsed only {} valid flags (pointer=0x{:x}); rejected as incomplete/invalid",
-            flags.len(),
-            structs.pointer
-        ));
-    }
-    Ok((flags, structs, target_build))
-}
-
-fn fetch_via_ureq(url: &str) -> Option<String> {
-    let agent = http::build_agent(url, "Muttstrap-OffsetLoader/1.0", FETCH_TIMEOUT, FETCH_TIMEOUT);
-    let resp = match agent.get(url).call() {
-        Ok(r) => r,
-        Err(_) => http::build_direct_agent("Muttstrap-OffsetLoader/1.0", FETCH_TIMEOUT, FETCH_TIMEOUT)
-            .get(url)
-            .call()
-            .ok()?,
-    };
-    let mut buf = Vec::new();
-    resp.into_reader()
-        .take((MAX_BODY_BYTES + 1) as u64)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_BODY_BYTES {
-        return None;
-    }
-    String::from_utf8(buf).ok()
-}
-
-fn fetch_via_curl(url: &str) -> Option<String> {
-    let out = Command::new("curl.exe")
-        .args(["-fsSL", "--max-time", "12", "--max-filesize", "5242880", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .ok()?;
-    if !out.status.success() || out.stdout.len() > MAX_BODY_BYTES {
-        return None;
-    }
-    String::from_utf8(out.stdout).ok()
 }
 
 /// Persists `loaded` to `offsets_cache.json` and rotates up to `HISTORY_KEEP` prior builds.
@@ -320,7 +74,18 @@ pub fn save_cache(loaded: &LoadedOffsets) -> Result<(), String> {
             .collect(),
     };
     let bytes = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-    settings::write_atomic(&main_path, &bytes).map_err(|e| e.to_string())
+    let res = settings::write_atomic(&main_path, &bytes).map_err(|e| e.to_string());
+    if res.is_ok() {
+        log::line(
+            LOG_CAT,
+            &format!(
+                "Saved {} local Self-Dumper offset(s) for {}.",
+                loaded.flags.len(),
+                loaded.target_build.as_deref().unwrap_or("untagged")
+            ),
+        );
+    }
+    res
 }
 
 pub fn load_cache_file(path: &Path) -> Option<LoadedOffsets> {
@@ -370,81 +135,6 @@ pub fn find_cached_for_build(wanted_build: &str) -> Option<LoadedOffsets> {
         }
     }
     None
-}
-
-fn select_remote_candidate<F>(
-    sources: &[(&str, &str)],
-    wanted_build: Option<&str>,
-    min_valid_flags: usize,
-    mut fetch_body: F,
-) -> Option<LoadedOffsets>
-where
-    F: FnMut(&str, &str) -> Option<(String, String)>,
-{
-    let mut fallback_hit: Option<LoadedOffsets> = None;
-    for &(id, url) in sources {
-        let Some((method, text)) = fetch_body(id, url) else { continue };
-        match parse_hpp(&text, min_valid_flags) {
-            Ok((flags, structs, target_build)) => {
-                let loaded = LoadedOffsets {
-                    source_id: format!("{id}_{method}"),
-                    target_build,
-                    generated_at: unix_now(),
-                    structs,
-                    flags,
-                };
-                let exact = wanted_build.is_some_and(|wb| {
-                    loaded
-                        .target_build
-                        .as_deref()
-                        .is_some_and(|tb| tb.eq_ignore_ascii_case(wb))
-                });
-                if wanted_build.is_none() || exact {
-                    return Some(loaded);
-                }
-                if fallback_hit.is_none() {
-                    fallback_hit = Some(loaded);
-                }
-            }
-            Err(e) => {
-                log::line(LOG_CAT, &format!("Source {id}_{method} skipped: {e}"));
-            }
-        }
-    }
-    fallback_hit
-}
-
-/// Walks all remote `FFlags.hpp` tiers (`ureq` then `curl.exe` per source), enforcing mirror
-/// `meta.json` verification and preferring the source matching `wanted_build` when specified.
-pub fn fetch_remote_offsets_for_build(wanted_build: Option<&str>) -> Option<LoadedOffsets> {
-    if let Some(loaded) = select_remote_candidate(&REMOTE_SOURCES, wanted_build, MIN_VALID_FLAGS, |id, url| {
-        if !mirror_meta_verified(url) {
-            log::line(LOG_CAT, &format!("Mirror {id} skipped: meta.json not verified"));
-            return None;
-        }
-        if let Some(text) = fetch_via_ureq(url) {
-            return Some(("http".to_owned(), text));
-        }
-        fetch_via_curl(url).map(|text| ("curl".to_owned(), text))
-    }) {
-        let _ = save_cache(&loaded);
-        log::line(
-            LOG_CAT,
-            &format!(
-                "Loaded {} FFlag offsets from {} (target: {}).",
-                loaded.flags.len(),
-                loaded.source_id,
-                loaded.target_build.as_deref().unwrap_or("untagged")
-            ),
-        );
-        return Some(loaded);
-    }
-    load_cache_file(&cache_path())
-}
-
-/// Fetches the first valid remote `FFlags.hpp` source without build filtering (used for offline refresh).
-pub fn fetch_remote_offsets() -> Option<LoadedOffsets> {
-    fetch_remote_offsets_for_build(None)
 }
 
 fn parse_hex_usize(raw: &str) -> Option<usize> {
@@ -646,6 +336,143 @@ pub fn export_offsets(loaded: &LoadedOffsets, fmt: &str) -> Result<String, Strin
 mod tests {
     use super::*;
 
+    const MAX_BODY_BYTES: usize = 5 * 1024 * 1024;
+    type ParsedHpp = (HashMap<String, DiscoveredFlag>, StructOffsets, Option<String>);
+
+    fn extract_target_build(body: &str) -> Option<String> {
+        for line in body.lines().take(120) {
+            if let Some((_, rest)) = line.split_once("ClientVersion") {
+                if let Some((_, q)) = rest.split_once('"') {
+                    if let Some((ver, _)) = q.split_once('"') {
+                        let v = ver.trim();
+                        if crate::install::is_valid_version_guid(v) {
+                            return Some(v.to_owned());
+                        }
+                    }
+                }
+            }
+            if let Some((_, rest)) = line.split_once("Roblox Version") {
+                for tok in rest.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                    if tok.starts_with("version-") && crate::install::is_valid_version_guid(tok) {
+                        return Some(tok.to_owned());
+                    }
+                }
+            }
+            for tok in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                if tok.starts_with("version-") && crate::install::is_valid_version_guid(tok) {
+                    return Some(tok.to_owned());
+                }
+            }
+        }
+        None
+    }
+
+    fn parse_uintptr_decl(line: &str) -> Option<(&str, usize)> {
+        let trimmed = line.split("//").next().unwrap_or(line).trim();
+        let idx = trimmed.find("uintptr_t")?;
+        let after_type = trimmed[idx + "uintptr_t".len()..].trim_start();
+        let (ident_raw, rhs) = after_type.split_once('=')?;
+        let ident = ident_raw.trim();
+        if ident.is_empty()
+            || ident.len() > 128
+            || !(ident.as_bytes()[0].is_ascii_alphabetic() || ident.as_bytes()[0] == b'_')
+            || !ident.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return None;
+        }
+        let hex_part = rhs.trim().trim_end_matches(';').trim();
+        let hex_digits = hex_part.strip_prefix("0x").or_else(|| hex_part.strip_prefix("0X"))?;
+        if hex_digits.is_empty() || hex_digits.len() > 8 {
+            return None;
+        }
+        let val = usize::from_str_radix(hex_digits, 16).ok()?;
+        Some((ident, val))
+    }
+
+    fn parse_hpp(body: &str, min_valid_flags: usize) -> Result<ParsedHpp, String> {
+        if body.len() > MAX_BODY_BYTES {
+            return Err("FFlags.hpp exceeds 5 MB safety cap".into());
+        }
+        let head = body.trim_start();
+        if head.starts_with('<') && (head.contains("<html") || head.contains("<HTML") || head.contains("<!DOCTYPE")) {
+            return Err("Rejected HTML / captive-portal response".into());
+        }
+
+        let target_build = extract_target_build(body);
+        let mut structs = StructOffsets::default();
+        let mut flags: HashMap<String, DiscoveredFlag> = HashMap::new();
+
+        let mut in_fflag_list_ns = false;
+        let mut in_fflag_offsets_ns = false;
+        let mut ns_depth = 0i32;
+
+        for raw_line in body.lines() {
+            let code = raw_line.split("//").next().unwrap_or(raw_line).trim();
+            if code.is_empty() {
+                continue;
+            }
+            if code.contains("namespace") && code.contains("FFlagList") {
+                in_fflag_list_ns = true;
+                ns_depth = code.matches('{').count() as i32 - code.matches('}').count() as i32;
+                continue;
+            }
+            if code.contains("namespace")
+                && (code.contains("FFlagOffsets") || code.contains("FFlags"))
+                && !in_fflag_list_ns
+            {
+                in_fflag_offsets_ns = true;
+                ns_depth = code.matches('{').count() as i32 - code.matches('}').count() as i32;
+                continue;
+            }
+
+            if let Some((ident, val)) = parse_uintptr_decl(code) {
+                if in_fflag_list_ns {
+                    match ident {
+                        "Pointer" if (RVA_MIN..=RVA_MAX).contains(&val) => structs.pointer = val,
+                        "ToFlag" => structs.to_flag = val,
+                        "ToValue" => structs.to_value = val,
+                        _ => {}
+                    }
+                } else if in_fflag_offsets_ns
+                    && matches!(ident, "FFlagList" | "Pointer" | "ValueGetSet" | "ToFlag" | "FlagToValue" | "ToValue")
+                {
+                    match ident {
+                        "FFlagList" | "Pointer" if (RVA_MIN..=RVA_MAX).contains(&val) => structs.pointer = val,
+                        "ValueGetSet" | "ToFlag" => structs.to_flag = val,
+                        "FlagToValue" | "ToValue" => structs.to_value = val,
+                        _ => {}
+                    }
+                } else if (RVA_MIN..=RVA_MAX).contains(&val) {
+                    let clean = crate::fastflags::clean_flag_name(ident);
+                    flags.entry(clean).or_insert_with(|| DiscoveredFlag {
+                        rva: val,
+                        flag_type: FlagValueType::from_name(ident),
+                        full_name: ident.to_owned(),
+                        value: None,
+                    });
+                }
+            }
+
+            if in_fflag_list_ns || in_fflag_offsets_ns {
+                ns_depth += code.matches('{').count() as i32;
+                ns_depth -= code.matches('}').count() as i32;
+                if ns_depth <= 0 {
+                    in_fflag_list_ns = false;
+                    in_fflag_offsets_ns = false;
+                }
+            }
+        }
+
+        if flags.len() < min_valid_flags {
+            return Err(format!(
+                "Parsed only {} valid flags (pointer=0x{:x}); rejected as incomplete/invalid",
+                flags.len(),
+                structs.pointer
+            ));
+        }
+        Ok((flags, structs, target_build))
+    }
+
     #[test]
     fn export_offsets_formats_hpp_json_and_txt() {
         let mut flags = HashMap::new();
@@ -694,7 +521,7 @@ mod tests {
     fn ffm_offsets_cache_parses_hex_rvas_and_enforces_build_and_bounds() {
         let sample = br#"{
             "schema_version": 1,
-            "source": "imtheo_only",
+            "source": "live_discovery",
             "build_version": "version-aaaa1111bbbb2222",
             "source_build_version": "version-aaaa1111bbbb2222",
             "generated_at": 1730000000,
@@ -751,58 +578,20 @@ mod tests {
     }
 
     #[test]
-    fn remote_sources_match_ffm_4_tier_chain_and_verify_mirror_meta() {
-        assert_eq!(REMOTE_SOURCES.len(), 10);
-        assert_eq!(REMOTE_SOURCES[0].1, "https://dev.imtheo.lol/Offsets/FFlags.hpp");
-        assert_eq!(REMOTE_SOURCES[1].1, "https://offsets.imtheo.lol/FFlags.hpp");
-        assert_eq!(
-            REMOTE_SOURCES[2].1,
-            "https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/imtheo/FFlags.hpp"
-        );
-        assert_eq!(
-            REMOTE_SOURCES[9].1,
-            "https://raw.githubusercontent.com/4anti/Roblox-Fastflag-Manager/main/data/FFlags.hpp"
-        );
-        assert_eq!(
-            mirror_meta_url(REMOTE_SOURCES[2].1).as_deref(),
-            Some("https://raw.githubusercontent.com/4anti/Roblox-Offsets-ALL/main/endpoints/imtheo/meta.json")
-        );
-        assert_eq!(mirror_meta_url(REMOTE_SOURCES[0].1), None);
-        assert!(parse_mirror_meta_verified(r#"{"verified": true}"#));
-        assert!(!parse_mirror_meta_verified(r#"{"verified": false}"#));
-        assert!(!parse_mirror_meta_verified(r#"{}"#));
+    fn parses_rva_only_hpp_and_extracts_target_build() {
+        let hpp = "// Roblox Version: version-1111111111111111\nnamespace FFlags {\n\
+            inline constexpr uintptr_t FFlagItem0 = 0x200000;\n\
+            inline constexpr uintptr_t FFlagItem1 = 0x200008;\n\
+            inline constexpr uintptr_t FFlagItem2 = 0x200010;\n\
+            inline constexpr uintptr_t FFlagItem3 = 0x200018;\n\
+            inline constexpr uintptr_t FFlagItem4 = 0x200020;\n}\n";
+        let (flags_only, structs_only, build) = parse_hpp(hpp, 5).expect("RVA-only FFlags.hpp must parse");
+        assert_eq!(structs_only.pointer, 0);
+        assert_eq!(build.as_deref(), Some("version-1111111111111111"));
+        assert_eq!(flags_only["Item0"].rva, 0x200000);
         assert_eq!(
             extract_target_build("// Build: version-2c6fd5e09aaf4cfa\n").as_deref(),
             Some("version-2c6fd5e09aaf4cfa")
         );
-    }
-
-    #[test]
-    fn parses_rva_only_hpp_and_selects_build_matching_remote_tier() {
-        let make_rva_hpp = |build: &str, base_rva: usize| -> String {
-            let mut s = format!("// Roblox Version: {build}\nnamespace FFlags {{\n");
-            for i in 0..6 {
-                s.push_str(&format!(
-                    "  inline constexpr uintptr_t FFlagItem{i} = 0x{:x};\n",
-                    base_rva + i * 8
-                ));
-            }
-            s.push_str("}\n");
-            s
-        };
-
-        let stale = make_rva_hpp("version-1111111111111111", 0x200000);
-        let target = make_rva_hpp("version-2222222222222222", 0x300000);
-        let (flags_only, structs_only, _) = parse_hpp(&stale, 5).expect("RVA-only FFlags.hpp must parse");
-        assert_eq!(structs_only.pointer, 0);
-        assert_eq!(flags_only["Item0"].rva, 0x200000);
-
-        let sources = [("tier1", "https://one"), ("tier2", "https://two")];
-        let picked = select_remote_candidate(&sources, Some("version-2222222222222222"), 5, |id, _| {
-            Some(("http".into(), if id == "tier1" { stale.clone() } else { target.clone() }))
-        })
-        .expect("should select matching tier2 build over stale tier1");
-        assert_eq!(picked.source_id, "tier2_http");
-        assert_eq!(picked.target_build.as_deref(), Some("version-2222222222222222"));
     }
 }

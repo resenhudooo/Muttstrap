@@ -192,3 +192,80 @@ pub fn set_process_bg_throttle(pid: u32, throttle: bool) -> bool {
     unsafe { CloseHandle(h) };
     prio_ok || qos_ok
 }
+
+/// Hides any visible top-level windows belonging to `pid` (used for silent Self-Dumper launches).
+pub fn hide_windows_for_pid(pid: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    if pid == 0 {
+        return;
+    }
+    struct Ctx {
+        pid: u32,
+    }
+    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> i32 {
+        // SAFETY: `data` points to `Ctx` alive for this synchronous EnumWindows call.
+        let ctx = unsafe { &*(data as *const Ctx) };
+        let mut win_pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut win_pid) };
+        if win_pid == ctx.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
+            unsafe { ShowWindow(hwnd, SW_HIDE) };
+        }
+        1
+    }
+    let mut ctx = Ctx { pid };
+    // SAFETY: `ctx` outlives synchronous EnumWindows traversal.
+    unsafe { EnumWindows(Some(visit), (&mut ctx as *mut Ctx) as LPARAM) };
+}
+
+/// Spawns `exe` with `SW_HIDE` initial window state (so background Self-Dumper launches never flash on screen).
+pub fn spawn_hidden_gui(exe: &std::path::Path, args: &[&str], dir: &std::path::Path) -> std::io::Result<u32> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+
+    let mut cmd_parts = Vec::with_capacity(args.len() + 1);
+    cmd_parts.push(format!("\"{}\"", exe.display()));
+    for a in args {
+        cmd_parts.push((*a).to_owned());
+    }
+    let mut cmd_wide: Vec<u16> = cmd_parts.join(" ").encode_utf16().chain([0]).collect();
+    let app_wide: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    let dir_wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+
+    // SAFETY: zeroed WIN32 structs initialized with explicit `cb` size before CreateProcessW.
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE as u16;
+    let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let ok = unsafe {
+        CreateProcessW(
+            app_wide.as_ptr(),
+            cmd_wide.as_mut_ptr(),
+            ptr::null(),
+            ptr::null(),
+            0,
+            0,
+            ptr::null(),
+            dir_wide.as_ptr(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let pid = pi.dwProcessId;
+    unsafe {
+        if !pi.hThread.is_null() {
+            CloseHandle(pi.hThread);
+        }
+        if !pi.hProcess.is_null() {
+            CloseHandle(pi.hProcess);
+        }
+    }
+    Ok(pid)
+}

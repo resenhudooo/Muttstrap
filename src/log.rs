@@ -453,25 +453,37 @@ pub fn wire(app: &AppWindow, store: &Arc<Settings>) {
                 return;
             }
             c.set_busy(true);
-            c.set_live_engine_status("Discovering live FFlag offsets...".into());
+            c.set_live_engine_status("Checking Roblox & starting Self-Dumper…".into());
             let weak_bg = weak.clone();
             let store_bg = store.clone();
             std::thread::spawn(move || {
-                let res = live_flags::discover_live_now();
+                let weak_prog = weak_bg.clone();
+                let res = live_flags::discover_live_with_store(&store_bg, &|msg| {
+                    let m = msg.to_owned();
+                    let _ = weak_prog.upgrade_in_event_loop(move |a| {
+                        a.global::<ConsoleBridge>().set_live_engine_status(m.clone().into());
+                        a.global::<FlagEditor>().set_inspector_status(m.clone().into());
+                        a.set_status(m.into());
+                    });
+                });
                 let _ = weak_bg.upgrade_in_event_loop(move |a| {
                     let cb = a.global::<ConsoleBridge>();
                     cb.set_busy(false);
+                    a.set_status("Ready".into());
                     match res {
                         Ok(msg) => {
                             line("LiveFlags", &msg);
                             cb.set_sync_status("Offsets Ready".into());
                         }
                         Err(e) => {
-                            line("LiveFlags", &format!("Offset discovery failed: {e}"));
+                            line("LiveFlags", &format!("Self-Dumper failed: {e}"));
                             cb.set_sync_status("Discovery Warn".into());
                         }
                     }
                     cb.set_live_engine_status(live_flags::status_summary().into());
+                    if let Some(s) = crate::known_flags::snapshot() {
+                        a.global::<FlagEditor>().set_inspector_status(s.format_loaded_status().into());
+                    }
                     flag_editor::refresh_rows(&a, &store_bg);
                 });
             });

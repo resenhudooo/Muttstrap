@@ -304,9 +304,10 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // keep roblox:// pointing at the right exe & run background maintenance; skipped for dev snapshots
+    // keep roblox:// pointing at the right exe & run background maintenance + startup Self-Dumper; skipped for dev snapshots
     if std::env::var_os("MUTTSTRAP_DEV_SNAPSHOT").is_none() {
         let store = store.clone();
+        let weak_startup = app.as_weak();
         std::thread::spawn(move || {
             links::repair_schemes();
             links::register_handler(&store);
@@ -317,6 +318,44 @@ fn main() -> Result<(), slint::PlatformError> {
             let active_id =
                 version_profiles::ProfilesState::load(&version_profiles::state_path(&app_dir)).active_profile_id;
             version_profiles::migrate_global_flags_if_needed(&app_dir, &active_id);
+
+            if !cfg!(test)
+                && !onboarding::is_pending(&store)
+                && std::env::var_os("MUTTSTRAP_DEV_ONBOARDING").is_none()
+            {
+                let weak_prog = weak_startup.clone();
+                let res = live_flags::sync_update_and_self_dump(&store, false, &|msg| {
+                    let m = msg.to_owned();
+                    let _ = weak_prog.upgrade_in_event_loop(move |a| {
+                        if !BUSY.load(Ordering::SeqCst) {
+                            a.set_status(m.clone().into());
+                        }
+                        a.global::<ConsoleBridge>().set_live_engine_status(m.clone().into());
+                        a.global::<FlagEditor>().set_inspector_status(m.into());
+                    });
+                });
+                let store_ui = store.clone();
+                let _ = weak_startup.upgrade_in_event_loop(move |a| {
+                    if !BUSY.load(Ordering::SeqCst) {
+                        a.set_status("Ready".into());
+                    }
+                    a.global::<ConsoleBridge>()
+                        .set_live_engine_status(live_flags::status_summary().into());
+                    flag_editor::refresh_rows(&a, &store_ui);
+                    match res {
+                        Ok(msg) => {
+                            let status = known_flags::snapshot()
+                                .map(|s| s.format_loaded_status())
+                                .unwrap_or(msg);
+                            a.global::<FlagEditor>().set_inspector_status(status.into());
+                        }
+                        Err(e) => {
+                            log::line("LiveFlags", &format!("Startup Self-Dumper skipped: {e}"));
+                            a.global::<FlagEditor>().set_inspector_status(format!("Self-Dump note: {e}").into());
+                        }
+                    }
+                });
+            }
         });
     }
 

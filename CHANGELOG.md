@@ -3,6 +3,14 @@
 Each `## vX.Y.Z` section becomes the notes of that GitHub release (and the "What's new" box in the
 in-app update dialog).
 
+## v2.0.0
+
+Pure local Self-Dumper overhaul — removed all external FastFlag/offset API dependencies in favor of automatic local memory extraction from your installed Roblox client.
+
+- **Pure Local Self-Dumper (Zero External Offset APIs):** Removed all third-party remote offset endpoints, HTTP `.hpp` fetchers, and remote fallback chains (`src/offset_loader.rs`, `src/known_flags.rs`). Live FastFlag injection, flag catalog resolution, and `.hpp`/`.json`/`.txt` exports now run strictly from local in-process discovery, rolling build-pinned disk caches (`offsets_cache*.json`), the bundled offline allowlist, and optional read-only local FFM cache reuse.
+- **Automatic Startup Update -> Hidden Clean Self-Dump Pipeline:** Right after startup (once onboarding is complete), Muttstrap checks the active profile's tracked Roblox channel, installs or updates Roblox first when closed and outdated, and automatically runs a hidden temporary clean Roblox session (`spawn_hidden_gui` + `HiddenWindowKeeper`) guarded by `ClientSettingsBackup` and `CleanDumpGuard` to extract build-exact offsets and untouched shipped defaults without disturbing your `ClientAppSettings.json`. When Roblox is already running, it inspects the live process read-only without interrupting your game.
+- **Multi-Probe Consensus & Snapshot Extraction:** Expanded `DEFAULT_PROBES` in `src/offset_discovery.rs` from 4 to 8 built-in probes, added `best_layout_vote` multi-probe structural consensus, descriptor buffer caching across type/vtable passes, contiguous region memory snapshots in `read_all_values`, and unified real-time progress reporting across the title status bar, Flag Editor, and Console (`DISCOVER OFFSETS`).
+
 ## v1.1.0
 
 Major stability, Windows 10 compatibility, FastFlag engine, Preset workflow, and hardware-aware **System Advisor** update.

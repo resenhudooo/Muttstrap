@@ -32,11 +32,15 @@ const MIN_LABEL_VOTES: usize = 2;
 
 /// Built-in probes whose published integer values locate `(ToFlag, ToValue)` without hardcoded offsets.
 /// Refreshable without rebuilding by dropping `%APPDATA%\Muttstrap\probes.json` (`[["FlagName", 123], ...]`).
-pub const DEFAULT_PROBES: [(&str, i32); 4] = [
+pub const DEFAULT_PROBES: [(&str, i32); 8] = [
     ("BatchThumbnailMinWaitMs", 15),
     ("VideoCaptureMaxLongSide", 9_999_999),
     ("MaxClients", 1023),
     ("SendGameServerDataMaxLen", 8092),
+    ("MaxPlayers", 700),
+    ("MaxParallelSchemaVersions", 100),
+    ("LuaAppChatMaxMessageLength", 200),
+    ("CacheMinTTLSeconds", 300),
 ];
 
 /// Seed table of well-known bare flag names -> types used to validate descriptor tags and label C++ vtable groups.
@@ -316,7 +320,19 @@ fn span_contains(spans: &[(usize, usize)], addr: usize, size: usize) -> bool {
     addr >= start && addr.saturating_add(size) <= end
 }
 
-fn probe_layout(
+const SNAPSHOT_MAX_REGION: usize = 64 * 1024 * 1024;
+const TYPE_TAG_STOP: usize = 0xC8;
+
+fn read_cached_u64(reader: &dyn MemoryReader, getter: usize, off: usize, desc_cache: &HashMap<usize, Vec<u8>>) -> Option<u64> {
+    if let Some(buf) = desc_cache.get(&getter) {
+        if off + 8 <= buf.len() {
+            return Some(u64::from_le_bytes(buf[off..off + 8].try_into().ok()?));
+        }
+    }
+    read_u64(reader, getter + off)
+}
+
+fn candidate_layout_hits(
     reader: &dyn MemoryReader,
     node: usize,
     expected: i32,
@@ -324,13 +340,17 @@ fn probe_layout(
     module_end: usize,
     deadline: Instant,
     cancel: &AtomicBool,
-) -> Option<(usize, usize)> {
-    let node_slots = reader.read_memory(node + 0x20, 0xE0, true)?;
+) -> Vec<(usize, usize)> {
+    let mut hits = Vec::new();
+    let Some(node_slots) = reader.read_memory(node + 0x20, 0xE0, true) else {
+        return hits;
+    };
     for rel_g in (0..node_slots.len().saturating_sub(7)).step_by(8) {
         if timed_out(deadline, cancel) {
-            return None;
+            return hits;
         }
-        let getter = u64::from_le_bytes(node_slots[rel_g..rel_g + 8].try_into().ok()?) as usize;
+        let Ok(slice) = node_slots[rel_g..rel_g + 8].try_into() else { continue };
+        let getter = u64::from_le_bytes(slice) as usize;
         if !is_valid_addr(getter) {
             continue;
         }
@@ -338,16 +358,27 @@ fn probe_layout(
             continue;
         };
         for value_off in (0..getter_buf.len().saturating_sub(7)).step_by(8) {
-            let val_ptr = u64::from_le_bytes(getter_buf[value_off..value_off + 8].try_into().ok()?) as usize;
+            let Ok(vslice) = getter_buf[value_off..value_off + 8].try_into() else { continue };
+            let val_ptr = u64::from_le_bytes(vslice) as usize;
             if val_ptr < base_addr || val_ptr.saturating_add(4) > module_end {
                 continue;
             }
             if read_i32(reader, val_ptr) == Some(expected) {
-                return Some((0x20 + rel_g, value_off));
+                hits.push((0x20 + rel_g, value_off));
             }
         }
     }
-    None
+    hits
+}
+
+fn best_layout_vote(votes: &HashMap<(usize, usize), usize>, min_votes: usize) -> Option<(usize, usize)> {
+    votes
+        .iter()
+        .filter(|(_, &cnt)| cnt >= min_votes)
+        .max_by_key(|(&(to_flag, value_off), &cnt)| {
+            (cnt, value_off < 0x40, std::cmp::Reverse(value_off), std::cmp::Reverse(to_flag))
+        })
+        .map(|(&pair, _)| pair)
 }
 
 /// Probe-independent structural fallback: checks sample nodes from the FFlag list for a consistent
@@ -456,6 +487,9 @@ fn discover_map(
     let mut structural_known = Vec::new();
     let mut structural_any = Vec::new();
     let mut visited = HashSet::new();
+    let mut seen_probes: HashSet<Vec<u8>> = HashSet::new();
+    let mut matched_probes: HashSet<Vec<u8>> = HashSet::new();
+    let mut votes: HashMap<(usize, usize), usize> = HashMap::new();
     for _ in 0..MAX_NODES {
         if node == head || timed_out(deadline, cancel) || !is_valid_addr(node) || !visited.insert(node) {
             break;
@@ -465,10 +499,19 @@ fn discover_map(
         };
         if let Some(name) = decode_std_string(reader, &nbuf[NODE_NAME..NODE_NAME + 32]) {
             if let Some(&expected) = probes.get(&name) {
-                if let Some((to_flag, to_value)) =
-                    probe_layout(reader, node, expected, base_addr, module_end, deadline, cancel)
-                {
-                    return Some((to_flag, to_value, head));
+                if seen_probes.insert(name.clone()) {
+                    let hits = candidate_layout_hits(reader, node, expected, base_addr, module_end, deadline, cancel);
+                    if !hits.is_empty() {
+                        matched_probes.insert(name.clone());
+                        for pair in hits {
+                            *votes.entry(pair).or_insert(0) += 1;
+                        }
+                        if matched_probes.len() >= 2 {
+                            if let Some((to_flag, to_value)) = best_layout_vote(&votes, 2) {
+                                return Some((to_flag, to_value, head));
+                            }
+                        }
+                    }
                 }
             }
             if structural_known.len() < 4 && known.contains(name.as_slice()) {
@@ -480,6 +523,16 @@ fn discover_map(
         node = u64::from_le_bytes(nbuf[NODE_NEXT..NODE_NEXT + 8].try_into().ok()?) as usize;
     }
     if node == head {
+        if !votes.is_empty() {
+            let best = if matched_probes.len() >= 2 {
+                best_layout_vote(&votes, 2).or_else(|| best_layout_vote(&votes, 1))
+            } else {
+                best_layout_vote(&votes, 1)
+            };
+            if let Some((to_flag, to_value)) = best {
+                return Some((to_flag, to_value, head));
+            }
+        }
         let samples = if structural_known.len() >= 2 {
             &structural_known[..]
         } else {
@@ -587,6 +640,7 @@ fn walk_list(
     module_end: usize,
     deadline: Instant,
     cancel: &AtomicBool,
+    desc_cache: &mut HashMap<usize, Vec<u8>>,
 ) -> Option<Vec<(String, usize, usize)>> {
     let mut current = read_u64(reader, head)? as usize;
     let mut visited = HashSet::new();
@@ -594,6 +648,7 @@ fn walk_list(
     let mut found = Vec::new();
     let mut previous = head;
     let node_read_size = (NODE_NAME + 32).max(to_flag + 8);
+    let desc_read_size = (to_value + 32).max(TYPE_TAG_STOP);
 
     for _ in 0..=MAX_NODES {
         if current == head {
@@ -611,17 +666,20 @@ fn walk_list(
         if prev != previous {
             return None;
         }
-        // Best-effort node extraction using single batched node read + getter value header read.
+        // Best-effort node extraction using single batched node read + getter descriptor read (cached for type pass).
         if let Some(name) = decode_std_string(reader, &nbuf[NODE_NAME..NODE_NAME + 32]) {
             let getter = u64::from_le_bytes(nbuf[to_flag..to_flag + 8].try_into().ok()?) as usize;
             if is_valid_addr(getter) {
-                if let Some(val_hdr) = reader.read_memory(getter + to_value, 32, true) {
-                    if val_hdr.len() >= 8 && !is_inline_bool_string_slice(&val_hdr) {
-                        let val_ptr = u64::from_le_bytes(val_hdr[0..8].try_into().ok()?) as usize;
-                        if val_ptr >= base_addr && val_ptr < module_end {
-                            if let Some(ident) = normalise_ident(&name) {
-                                if idents.insert(ident.clone()) {
-                                    found.push((ident, val_ptr - base_addr, getter));
+                if let Some(gbuf) = reader.read_memory(getter, desc_read_size, true) {
+                    if let Some(val_hdr) = gbuf.get(to_value..) {
+                        if val_hdr.len() >= 8 && !is_inline_bool_string_slice(val_hdr) {
+                            let val_ptr = u64::from_le_bytes(val_hdr[0..8].try_into().ok()?) as usize;
+                            if val_ptr >= base_addr && val_ptr < module_end {
+                                if let Some(ident) = normalise_ident(&name) {
+                                    if idents.insert(ident.clone()) {
+                                        found.push((ident, val_ptr - base_addr, getter));
+                                        desc_cache.insert(getter, gbuf);
+                                    }
                                 }
                             }
                         }
@@ -665,20 +723,14 @@ fn scope_to_prefix(scope: u64) -> Option<&'static str> {
     }
 }
 
-fn detect_type_tag(reader: &dyn MemoryReader, getters: &[usize]) -> Option<usize> {
+fn detect_type_tag(reader: &dyn MemoryReader, getters: &[usize], desc_cache: &HashMap<usize, Vec<u8>>) -> Option<usize> {
     if getters.is_empty() {
         return None;
     }
-    let sample_bufs: Vec<Option<Vec<u8>>> = getters
-        .iter()
-        .map(|&g| reader.read_memory(g + 0x80, 0x48, false))
-        .collect();
-    for off in (0x80..0xC8).step_by(8) {
-        let rel = off - 0x80;
+    for off in (0x80..TYPE_TAG_STOP).step_by(8) {
         let mut good = 0usize;
-        for buf in sample_bufs.iter().flatten() {
-            if let Some(bytes) = buf.get(rel..rel + 8) {
-                let tag = u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
+        for &getter in getters {
+            if let Some(tag) = read_cached_u64(reader, getter, off, desc_cache) {
                 if kind_to_type(tag >> 32).is_some() && scope_to_prefix(tag & 0xFFFF_FFFF).is_some() {
                     good += 1;
                 }
@@ -691,13 +743,17 @@ fn detect_type_tag(reader: &dyn MemoryReader, getters: &[usize]) -> Option<usize
     None
 }
 
-fn types_from_vtables(reader: &dyn MemoryReader, found: &[(String, usize, usize)]) -> Vec<(String, usize, FlagValueType, String)> {
+fn types_from_vtables(
+    reader: &dyn MemoryReader,
+    found: &[(String, usize, usize)],
+    desc_cache: &HashMap<usize, Vec<u8>>,
+) -> Vec<(String, usize, FlagValueType, String)> {
     let known: HashMap<&str, FlagValueType> = KNOWN_TYPES.iter().copied().collect();
     let mut vtables = Vec::with_capacity(found.len());
     let mut votes: HashMap<u64, HashMap<FlagValueType, usize>> = HashMap::new();
 
     for (ident, _, getter) in found {
-        let vt = read_u64(reader, *getter);
+        let vt = read_cached_u64(reader, *getter, 0, desc_cache);
         vtables.push(vt);
         if let (Some(v), Some(&ft)) = (vt, known.get(ident.as_str())) {
             *votes.entry(v).or_default().entry(ft).or_insert(0) += 1;
@@ -726,10 +782,14 @@ fn types_from_vtables(reader: &dyn MemoryReader, found: &[(String, usize, usize)
         .collect()
 }
 
-fn resolve_types(reader: &dyn MemoryReader, found: &[(String, usize, usize)]) -> Vec<(String, usize, FlagValueType, String)> {
+fn resolve_types(
+    reader: &dyn MemoryReader,
+    found: &[(String, usize, usize)],
+    desc_cache: &HashMap<usize, Vec<u8>>,
+) -> Vec<(String, usize, FlagValueType, String)> {
     let sample: Vec<usize> = found.iter().take(400).map(|(_, _, g)| *g).collect();
-    let Some(tag_off) = detect_type_tag(reader, &sample) else {
-        return types_from_vtables(reader, found);
+    let Some(tag_off) = detect_type_tag(reader, &sample, desc_cache) else {
+        return types_from_vtables(reader, found, desc_cache);
     };
 
     let known: HashMap<&str, FlagValueType> = KNOWN_TYPES.iter().copied().collect();
@@ -738,7 +798,7 @@ fn resolve_types(reader: &dyn MemoryReader, found: &[(String, usize, usize)]) ->
     for (ident, rva, getter) in found {
         let mut ftype = FlagValueType::Unknown;
         let mut full = ident.clone();
-        if let Some(tag) = read_u64(reader, getter + tag_off) {
+        if let Some(tag) = read_cached_u64(reader, *getter, tag_off, desc_cache) {
             let kind = tag >> 32;
             let scope = tag & 0xFFFF_FFFF;
             if let (Some(ft), Some(word), Some(prefix)) = (kind_to_type(kind), kind_to_word(kind), scope_to_prefix(scope)) {
@@ -757,7 +817,7 @@ fn resolve_types(reader: &dyn MemoryReader, found: &[(String, usize, usize)]) ->
     }
 
     if disagreements > 0 {
-        return types_from_vtables(reader, found);
+        return types_from_vtables(reader, found, desc_cache);
     }
     out
 }
@@ -826,15 +886,27 @@ pub fn discover_offsets(
     }
     let (pointer_rva, to_flag, to_value, head) = hit?;
 
+    let mut desc_cache: HashMap<usize, Vec<u8>> = HashMap::new();
     let mut walked = None;
     for _ in 0..WALK_ATTEMPTS {
-        walked = walk_list(reader, head, to_flag, to_value, base_addr, module_end, deadline, cancel);
+        desc_cache.clear();
+        walked = walk_list(
+            reader,
+            head,
+            to_flag,
+            to_value,
+            base_addr,
+            module_end,
+            deadline,
+            cancel,
+            &mut desc_cache,
+        );
         if walked.is_some() {
             break;
         }
     }
     let raw_found = walked?;
-    let typed = resolve_types(reader, &raw_found);
+    let typed = resolve_types(reader, &raw_found, &desc_cache);
 
     let rva_ceiling = RVA_MAX.max(mod_size);
     let mut flags = HashMap::new();
@@ -867,13 +939,87 @@ pub fn discover_offsets(
     ))
 }
 
-/// Reads current typed values for every discovered flag (call BEFORE writing any live flags to capture
-/// untouched shipped defaults!).
+fn snapshot_flag_regions(
+    reader: &dyn MemoryReader,
+    base_addr: usize,
+    flags: &HashMap<String, DiscoveredFlag>,
+) -> Vec<(usize, usize, Vec<u8>)> {
+    let mut addrs: Vec<usize> = flags
+        .values()
+        .filter(|info| info.flag_type != FlagValueType::Unknown)
+        .map(|info| base_addr.saturating_add(info.rva))
+        .filter(|&a| is_valid_addr(a))
+        .collect();
+    addrs.sort_unstable();
+    addrs.dedup();
+    if addrs.is_empty() {
+        return Vec::new();
+    }
+    let mut snaps: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    let mut covered_end = 0usize;
+    for addr in addrs {
+        if addr < covered_end {
+            continue;
+        }
+        let Some(region) = reader.query_region(addr) else { continue };
+        if !region.is_readable() || region.size == 0 || region.size > SNAPSHOT_MAX_REGION {
+            continue;
+        }
+        if let Some(data) = reader.read_memory(region.base, region.size, true) {
+            if !data.is_empty() {
+                let end = region.base.saturating_add(data.len());
+                snaps.push((region.base, end, data));
+                covered_end = end;
+            }
+        }
+    }
+    snaps
+}
+
+fn read_typed_from_snapshot(
+    reader: &dyn MemoryReader,
+    snaps: &[(usize, usize, Vec<u8>)],
+    abs_addr: usize,
+    flag_type: FlagValueType,
+) -> Option<Value> {
+    let idx = snaps.partition_point(|(s, _, _)| *s <= abs_addr);
+    if idx > 0 {
+        let (s, e, buf) = &snaps[idx - 1];
+        if abs_addr >= *s && abs_addr < *e {
+            let off = abs_addr - *s;
+            let val = match flag_type {
+                FlagValueType::Bool if off < buf.len() => Some(Value::Bool(buf[off] != 0)),
+                FlagValueType::Int if off + 4 <= buf.len() => {
+                    Some(Value::Number(i32::from_le_bytes(buf[off..off + 4].try_into().ok()?).into()))
+                }
+                FlagValueType::Float if off + 4 <= buf.len() => {
+                    let f = f32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+                    if !f.is_finite() {
+                        return None;
+                    }
+                    let rounded = (f64::from(f) * 1_000_000.0).round() / 1_000_000.0;
+                    serde_json::Number::from_f64(rounded).map(Value::Number)
+                }
+                FlagValueType::String if off + 32 <= buf.len() => decode_std_string(reader, &buf[off..off + 32])
+                    .map(|bytes| Value::String(String::from_utf8_lossy(&bytes).into_owned())),
+                _ => None,
+            };
+            if val.is_some() {
+                return val;
+            }
+        }
+    }
+    read_typed_value(reader, abs_addr, flag_type)
+}
+
+/// Reads current typed values for every discovered flag via contiguous region snapshots
+/// (call BEFORE writing any live flags to capture untouched shipped defaults!).
 pub fn read_all_values(reader: &dyn MemoryReader, base_addr: usize, flags: &mut HashMap<String, DiscoveredFlag>) -> usize {
+    let snaps = snapshot_flag_regions(reader, base_addr, flags);
     let mut count = 0usize;
     for info in flags.values_mut() {
         let abs = base_addr.saturating_add(info.rva);
-        if let Some(val) = read_typed_value(reader, abs, info.flag_type) {
+        if let Some(val) = read_typed_from_snapshot(reader, &snaps, abs, info.flag_type) {
             info.value = Some(val);
             count += 1;
         }
@@ -1091,5 +1237,11 @@ mod tests {
         assert_eq!(structs.to_value, to_value);
         assert_eq!(flags["ShiftFlagA"].rva, 0x6000);
         assert_eq!(flags["CustomShiftFlagB"].flag_type, FlagValueType::Int);
+        assert_eq!(DEFAULT_PROBES.len(), 8);
+
+        let mut votes = HashMap::new();
+        votes.insert((0x20, 0x50), 1);
+        votes.insert((0x28, 0x10), 2);
+        assert_eq!(best_layout_vote(&votes, 2), Some((0x28, 0x10)));
     }
 }
