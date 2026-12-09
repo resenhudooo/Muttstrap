@@ -3,6 +3,10 @@
 Each `## vX.Y.Z` section becomes the notes of that GitHub release (and the "What's new" box in the
 in-app update dialog).
 
+## v2.0.1
+
+- **Fixed "Can't check" on the update pill:** GitHub's API allows only 60 requests per hour per internet connection and then refuses. The update check and MuttstrapSetup now fall back to github.com's release page, which has no such limit. Downloads are still verified with SHA-256 and the Ed25519 signature. The health check no longer spends that API budget.
+
 ## v2.0.0
 
 Pure local Self-Dumper overhaul — removed all external FastFlag/offset API dependencies in favor of automatic local memory extraction from your installed Roblox client.

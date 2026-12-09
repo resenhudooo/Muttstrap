@@ -137,6 +137,53 @@ pub struct ReleaseBundleUrls {
     pub sig_url: String,
 }
 
+/// `https://api.github.com/repos/O/R/releases/latest` -> `https://github.com/O/R`.
+pub fn web_repo_url(api_url: &str) -> Option<String> {
+    let rest = api_url.strip_prefix("https://api.github.com/repos/")?;
+    let mut parts = rest.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("https://github.com/{owner}/{repo}"))
+}
+
+/// Tag from a `.../releases/tag/<tag>` URL (where github.com's `/releases/latest` redirects).
+pub fn tag_from_release_url(url: &str) -> Option<String> {
+    let tag = url.split("/releases/tag/").nth(1)?.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
+/// Release payload for `tag` built from github.com's fixed download URLs, without the REST API.
+/// Nothing here is trusted beyond the tag name: the exe is still checked against its SHA-256 and
+/// Ed25519 signature before it is used.
+pub fn release_from_tag(repo: &str, tag: &str) -> ReleasePayload {
+    let asset = |name: &str| ReleaseAsset {
+        name: name.to_owned(),
+        browser_download_url: format!("{repo}/releases/download/{tag}/{name}"),
+    };
+    ReleasePayload {
+        tag_name: tag.to_owned(),
+        body: format!("Release notes: {repo}/releases/tag/{tag}"),
+        assets: vec![asset("Muttstrap.exe"), asset("Muttstrap.exe.sha256"), asset("Muttstrap.exe.sig")],
+    }
+}
+
+/// The REST API allows 60 unauthenticated requests per hour per IP (shared by everyone behind the
+/// same router/CGNAT); past that it answers 403 and the pill showed "Can't check". The github.com
+/// web pages are not under that limit, so the newest tag is read from the `/releases/latest`
+/// redirect instead.
+fn fetch_release_via_web(agent: &ureq::Agent, api_url: &str) -> Result<ReleasePayload, String> {
+    let repo = web_repo_url(api_url).ok_or_else(|| "no github.com fallback for this release URL".to_owned())?;
+    let resp = agent
+        .get(&format!("{repo}/releases/latest"))
+        .call()
+        .map_err(|e| format_ureq_check_error(&e))?;
+    let tag = tag_from_release_url(resp.get_url())
+        .ok_or_else(|| format!("no release tag in {}", resp.get_url()))?;
+    Ok(release_from_tag(&repo, &tag))
+}
+
 /// Canonical UTF-8 message signed by the release pipeline and verified with Ed25519 `verify_strict`.
 pub fn canonical_sign_message(tag_name: &str, sha256_lower_hex: &str) -> String {
     format!("muttstrap-update-v1:{tag_name}:{sha256_lower_hex}")
@@ -441,18 +488,24 @@ pub fn check_release(
         }
         other => other,
     };
-    let release: ReleasePayload = match response
-        .map_err(|e| format_ureq_check_error(&e))
-        .and_then(|r| {
-            r.into_json::<ReleasePayload>()
-                .map_err(|e| format!("Failed parsing release metadata JSON: {e}"))
-        }) {
+    let api_result = response.map_err(|e| format_ureq_check_error(&e)).and_then(|r| {
+        r.into_json::<ReleasePayload>()
+            .map_err(|e| format!("Failed parsing release metadata JSON: {e}"))
+    });
+    let release: ReleasePayload = match api_result {
         Ok(rel) => rel,
-        Err(e) => {
-            record_check_failure(store);
-            log::line(LOG_CAT, &format!("Update check failed ({api_url}): {e}"));
-            return Err(e);
-        }
+        Err(api_err) => match fetch_release_via_web(&agent, api_url) {
+            Ok(rel) => {
+                log::line(LOG_CAT, &format!("GitHub API unavailable ({api_err}); read the latest release from github.com instead."));
+                rel
+            }
+            Err(web_err) => {
+                let e = format!("{api_err}; github.com fallback: {web_err}");
+                record_check_failure(store);
+                log::line(LOG_CAT, &format!("Update check failed ({api_url}): {e}"));
+                return Err(e);
+            }
+        },
     };
 
     if !is_newer_version(current_version, &release.tag_name) {
@@ -934,6 +987,23 @@ mod tests {
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn github_com_fallback_builds_a_signed_bundle_from_the_latest_redirect() {
+        let repo = web_repo_url(DEFAULT_RELEASE_API_URL).expect("api url maps to github.com");
+        assert_eq!(repo, "https://github.com/4anti/Muttstrap");
+        assert_eq!(web_repo_url("https://example.com/x"), None);
+        assert_eq!(
+            tag_from_release_url("https://github.com/4anti/Muttstrap/releases/tag/v2.0.0").as_deref(),
+            Some("v2.0.0")
+        );
+        // No release yet: /releases/latest lands on /releases, not on a tag.
+        assert_eq!(tag_from_release_url("https://github.com/4anti/Muttstrap/releases"), None);
+        let bundle = select_release_assets(&release_from_tag(&repo, "v2.0.0")).expect("all three assets");
+        assert_eq!(bundle.tag_name, "v2.0.0");
+        assert_eq!(bundle.exe_url, "https://github.com/4anti/Muttstrap/releases/download/v2.0.0/Muttstrap.exe");
+        assert!(bundle.sig_url.ends_with("/v2.0.0/Muttstrap.exe.sig"));
     }
 
     #[test]

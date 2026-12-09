@@ -22,8 +22,9 @@ pub const VERSION_FOLDER_SEGMENT: usize = 24; // "version-" (8) + 16-char hash
 pub const URL_CLIENT_SETTINGS: &str =
     "https://clientsettingscdn.roblox.com/v2/client-version/WindowsPlayer";
 pub const URL_SETUP_STUDIO: &str = "https://setup.rbxcdn.com/versionStudio";
-pub const URL_GITHUB_RELEASES: &str =
-    "https://api.github.com/repos/4anti/Muttstrap/releases/latest";
+// The web page, not api.github.com: a health probe must not spend the 60/hour API budget the
+// update check needs.
+pub const URL_GITHUB_RELEASES: &str = "https://github.com/4anti/Muttstrap/releases/latest";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStatus {
@@ -227,7 +228,7 @@ fn add_network_checks(
     for (name, url) in [
         ("Roblox client settings CDN", URL_CLIENT_SETTINGS),
         ("Roblox setup CDN (versionStudio)", URL_SETUP_STUDIO),
-        ("GitHub releases API", URL_GITHUB_RELEASES),
+        ("GitHub releases", URL_GITHUB_RELEASES),
     ] {
         let (status, detail) = probe(url);
         results.push(CheckResult {
@@ -409,7 +410,7 @@ mod tests {
     fn github_releases_url_points_to_4anti_muttstrap() {
         assert_eq!(
             URL_GITHUB_RELEASES,
-            "https://api.github.com/repos/4anti/Muttstrap/releases/latest"
+            "https://github.com/4anti/Muttstrap/releases/latest"
         );
     }
 

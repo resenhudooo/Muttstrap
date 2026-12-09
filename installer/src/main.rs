@@ -10,7 +10,10 @@ use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use verify::{active_verify_key, build_api_url, select_release_assets, verify_release_bundle, ReleasePayload, DEFAULT_RELEASE_API_URL};
+use verify::{
+    active_verify_key, build_api_url, release_from_tag, select_release_assets, tag_from_release_url,
+    verify_release_bundle, web_repo_url, ReleasePayload, DEFAULT_RELEASE_API_URL,
+};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
@@ -77,9 +80,15 @@ fn run_install(
 ) -> Result<PathBuf, String> {
     update_ui("Fetching latest signed release info...", 5);
     let api_url = build_api_url(DEFAULT_RELEASE_API_URL, tag_opt);
-    let json_text = winhttp::get_text(&api_url, Some("application/vnd.github+json"), cancel)?;
-    let release: ReleasePayload =
-        serde_json::from_str(&json_text).map_err(|e| format!("Invalid GitHub release JSON: {e}"))?;
+    let api_result = winhttp::get_text(&api_url, Some("application/vnd.github+json"), cancel).and_then(|json_text| {
+        serde_json::from_str::<ReleasePayload>(&json_text).map_err(|e| format!("Invalid GitHub release JSON: {e}"))
+    });
+    let release = match api_result {
+        Ok(release) => release,
+        // The REST API allows 60 unauthenticated requests per hour per IP; past that it answers
+        // 403. github.com pages are not under that limit, so fall back to them.
+        Err(api_err) => release_via_web(tag_opt, cancel).map_err(|web_err| format!("{api_err}; github.com fallback: {web_err}"))?,
+    };
     let bundle = select_release_assets(&release)?;
 
     update_ui(&format!("Fetching checksum & signature for {}...", bundle.tag_name), 12);
@@ -115,6 +124,19 @@ fn run_install(
     let _ = fs::remove_file(&final_path);
     fs::rename(&part_path, &final_path).map_err(|e| format!("Failed finalizing Muttstrap.exe: {e}"))?;
     Ok(final_path)
+}
+
+fn release_via_web(tag_opt: Option<&str>, cancel: &AtomicBool) -> Result<ReleasePayload, String> {
+    let repo = web_repo_url(DEFAULT_RELEASE_API_URL).ok_or_else(|| "no github.com URL for this release source".to_owned())?;
+    let tag = match tag_opt.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if t.starts_with(['v', 'V']) => t.to_owned(),
+        Some(t) => format!("v{t}"),
+        None => {
+            let final_url = winhttp::resolve_final_url(&format!("{repo}/releases/latest"), cancel)?;
+            tag_from_release_url(&final_url).ok_or_else(|| format!("no release tag in {final_url}"))?
+        }
+    };
+    Ok(release_from_tag(&repo, &tag))
 }
 
 fn spawn_muttstrap(exe_path: &Path) -> Result<(), String> {

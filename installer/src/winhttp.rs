@@ -202,7 +202,7 @@ fn open_https_stream(
     initial_url: &str,
     accept_header: Option<&str>,
     cancel: &AtomicBool,
-) -> Result<(Handle, Handle, Handle, Option<u64>), String> {
+) -> Result<(Handle, Handle, Handle, Option<u64>, String), String> {
     let ua_w = wide(USER_AGENT);
     let session = Handle(unsafe { open_session_handle(&ua_w) });
     if session.0.is_null() {
@@ -274,13 +274,19 @@ fn open_https_stream(
             return Err(format!("Server returned HTTP {status} for {current_url}."));
         }
         let content_len = query_content_length(req.0);
-        return Ok((session, conn, req, content_len));
+        return Ok((session, conn, req, content_len, current_url));
     }
     Err("Too many HTTPS redirects.".into())
 }
 
+/// The URL `url` ends up at after redirects (body not read).
+pub fn resolve_final_url(url: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let (_session, _conn, _req, _, final_url) = open_https_stream(url, None, cancel)?;
+    Ok(final_url)
+}
+
 pub fn get_text(url: &str, accept_header: Option<&str>, cancel: &AtomicBool) -> Result<String, String> {
-    let (_session, _conn, req, _) = open_https_stream(url, accept_header, cancel)?;
+    let (_session, _conn, req, _, _) = open_https_stream(url, accept_header, cancel)?;
     let mut out = Vec::new();
     let mut buf = [0u8; 16 * 1024];
     loop {
@@ -311,7 +317,7 @@ pub fn download_to_file(
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(u64, Option<u64>),
 ) -> Result<u64, String> {
-    let (_session, _conn, req, content_len) = open_https_stream(url, None, cancel)?;
+    let (_session, _conn, req, content_len, _) = open_https_stream(url, None, cancel)?;
     if let Some(len) = content_len {
         if len > MAX_EXE_BYTES {
             return Err(format!("Remote binary too large ({len} bytes)."));

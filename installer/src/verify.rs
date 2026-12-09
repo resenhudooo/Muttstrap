@@ -76,6 +76,36 @@ pub fn build_api_url(base_api_url: &str, tag: Option<&str>) -> String {
     }
 }
 
+/// `https://api.github.com/repos/O/R/releases/latest` -> `https://github.com/O/R`.
+pub fn web_repo_url(api_url: &str) -> Option<String> {
+    let rest = api_url.strip_prefix("https://api.github.com/repos/")?;
+    let mut parts = rest.split('/');
+    let (owner, repo) = (parts.next()?, parts.next()?);
+    if owner.is_empty() || repo.is_empty() {
+        return None;
+    }
+    Some(format!("https://github.com/{owner}/{repo}"))
+}
+
+/// Tag from a `.../releases/tag/<tag>` URL (where github.com's `/releases/latest` redirects).
+pub fn tag_from_release_url(url: &str) -> Option<String> {
+    let tag = url.split("/releases/tag/").nth(1)?.split(['?', '#', '/']).next()?.trim();
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
+/// Release payload for `tag` from github.com's fixed download URLs (no REST API). Only the tag is
+/// taken on trust; the exe is still verified against its SHA-256 and Ed25519 signature.
+pub fn release_from_tag(repo: &str, tag: &str) -> ReleasePayload {
+    let asset = |name: &str| ReleaseAsset {
+        name: name.to_owned(),
+        browser_download_url: format!("{repo}/releases/download/{tag}/{name}"),
+    };
+    ReleasePayload {
+        tag_name: tag.to_owned(),
+        assets: vec![asset("Muttstrap.exe"), asset("Muttstrap.exe.sha256"), asset("Muttstrap.exe.sig")],
+    }
+}
+
 /// Selects `Muttstrap.exe` (never `MuttstrapSetup.exe`) and its exact `.sha256` and `.sig` sidecars.
 pub fn select_release_assets(release: &ReleasePayload) -> Result<ReleaseBundleUrls, String> {
     let tag = release.tag_name.trim();
@@ -268,6 +298,16 @@ mod tests {
             ],
         };
         assert!(select_release_assets(&missing_main_sig).is_err());
+    }
+
+    #[test]
+    fn github_com_fallback_builds_a_valid_bundle() {
+        let repo = web_repo_url(DEFAULT_RELEASE_API_URL).unwrap();
+        assert_eq!(repo, "https://github.com/4anti/Muttstrap");
+        assert_eq!(tag_from_release_url(&format!("{repo}/releases/tag/v2.0.0")).as_deref(), Some("v2.0.0"));
+        assert_eq!(tag_from_release_url(&format!("{repo}/releases")), None);
+        let b = select_release_assets(&release_from_tag(&repo, "v2.0.0")).unwrap();
+        assert_eq!(b.exe_url, "https://github.com/4anti/Muttstrap/releases/download/v2.0.0/Muttstrap.exe");
     }
 
     #[test]
